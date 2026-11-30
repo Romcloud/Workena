@@ -78,10 +78,34 @@ const ABSENCE_ATTACHMENT_BUCKET = "absence-attachments";
 const GOPAY_TEST_MODE = import.meta.env.VITE_GOPAY_TEST_MODE === "true";
 const PAYMENT_IBAN = "SK5811000000002948309028";
 const PAYMENT_BENEFICIARY = "Roman Chlebovec - ROVOLT";
+
+const describeCustomerPieSlice = (startAngle: number, endAngle: number, radius = 62) => {
+  const point = (angle: number) => {
+    const radians = angle * Math.PI / 180;
+    return { x: 100 + radius * Math.cos(radians), y: 68 + radius * Math.sin(radians) };
+  };
+  const start = point(startAngle);
+  const end = point(endAngle);
+  const largeArc = endAngle - startAngle > 180 ? 1 : 0;
+  return `M 100 68 L ${start.x} ${start.y} A ${radius} ${radius} 0 ${largeArc} 1 ${end.x} ${end.y} Z`;
+};
+
+const getCustomerPieOffset = (startAngle: number, endAngle: number, distance = 5) => {
+  const radians = ((startAngle + endAngle) / 2) * Math.PI / 180;
+  return { x: Math.cos(radians) * distance, y: Math.sin(radians) * distance };
+};
+
+const getCustomerPieConnectorPoint = (startAngle: number, endAngle: number) => {
+  const radians = ((startAngle + endAngle) / 2) * Math.PI / 180;
+  return { x: 215 + Math.cos(radians) * 72, y: 96 + Math.sin(radians) * 42 };
+};
 const PAYMENT_PLAN_DETAILS: Record<PaymentPlan, { name: string; amount: number }> = {
   BASIC: { name: "Basic", amount: 19 },
   PRO: { name: "Pro", amount: 39 },
   TEAM: { name: "Team", amount: 69 },
+};
+const LOGIN_EMAIL_ALIASES: Record<string, string> = {
+  "test@workena.eu": "info@rovolt.sk",
 };
 const COMPANY_PLAN_LABELS: Record<CompanyPlan, string> = {
   FREE: "Free",
@@ -141,6 +165,11 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Požiadavku sa nepodarilo dokončiť. Skúste to znova.";
 }
 
+function authEmailForLogin(email: string) {
+  const normalizedEmail = email.trim().toLowerCase();
+  return LOGIN_EMAIL_ALIASES[normalizedEmail] ?? normalizedEmail;
+}
+
 async function functionErrorText(error: unknown) {
   if (error instanceof Error && "context" in error && error.context instanceof Response) {
     const responseText = await error.context.clone().text();
@@ -194,6 +223,17 @@ function measurementFieldValueLabel(field: MeasurementField, value: string | boo
   if (value === undefined || value === "") return "—";
   if (field.type === "boolean") return value ? "Áno" : "Nie";
   return field.options?.find((option) => option.value === value)?.label ?? String(value);
+}
+
+type MeasurementDraft = {
+  values: Record<string, string>;
+  windowIndexes: number[];
+  spaceModes: Record<number, "dimensions" | "area">;
+  updatedAt: string;
+};
+
+function measurementDraftKey(companyId: string, userId: string, orderId: string | null, customerId: string | null) {
+  return `workena-measurement-draft:${companyId}:${userId}:${orderId ? `order-${orderId}` : `customer-${customerId ?? "unknown"}`}`;
 }
 
 function measurementSpaceSizeLabel(space: WorkOrderMeasurementWindow) {
@@ -404,6 +444,19 @@ function roleName(role: Role) {
   return role === "OWNER" ? "Vlastník" : role === "MANAGER" ? "Vedúci" : role === "ACCOUNTANT" ? "Účtovník" : "Zamestnanec";
 }
 
+function memberRoleLabel(member: Membership) {
+  const taskLabels = [
+    member.is_sales_lead ? "Vedúci predaja" : "",
+    member.is_installation_lead ? "Vedúci montážnikov" : "",
+  ].filter(Boolean);
+  const baseLabel = member.role === "ACCOUNTANT"
+    ? `Účtovník ${member.is_employee ? "zamestnaný" : "externý"}`
+    : member.role === "EMPLOYEE" && member.is_external
+      ? "Zamestnanec externý"
+      : roleName(member.role);
+  return taskLabels.length ? `${baseLabel} · ${taskLabels.join(" · ")}` : baseLabel;
+}
+
 function statusName(status: EntryStatus) {
   return status === "APPROVED" ? "Schválené" : status === "REJECTED" ? "Vrátené" : "Čaká na kontrolu";
 }
@@ -508,8 +561,21 @@ export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [showEmailLogin, setShowEmailLogin] = useState(false);
+  const [showEmailRegistration, setShowEmailRegistration] = useState(false);
+  const [showPasswordReset, setShowPasswordReset] = useState(false);
+  const [passwordResetSent, setPasswordResetSent] = useState(false);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const [registrationPassword, setRegistrationPassword] = useState("");
+  const [registrationPasswordConfirmation, setRegistrationPasswordConfirmation] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newPasswordConfirmation, setNewPasswordConfirmation] = useState("");
+  const [profileCurrentPassword, setProfileCurrentPassword] = useState("");
+  const [profileNewPassword, setProfileNewPassword] = useState("");
+  const [profileNewPasswordConfirmation, setProfileNewPasswordConfirmation] = useState("");
+  const [profilePasswordError, setProfilePasswordError] = useState("");
+  const [profilePasswordNotice, setProfilePasswordNotice] = useState("");
   const [memberships, setMemberships] = useState<WorkspaceMembership[]>([]);
   const [companyId, setCompanyId] = useState("");
   const [companyJoinMode, setCompanyJoinMode] = useState<"create" | "join">("create");
@@ -532,6 +598,8 @@ export function App() {
   const [measurementLoading, setMeasurementLoading] = useState(false);
   const [measurementSavedRecordId, setMeasurementSavedRecordId] = useState<string | null>(null);
   const [editingMeasurement, setEditingMeasurement] = useState<WorkOrderMeasurement | null>(null);
+  const [measurementDraft, setMeasurementDraft] = useState<MeasurementDraft | null>(null);
+  const [measurementDraftHydrationKey, setMeasurementDraftHydrationKey] = useState("");
   const [measurementWindowIndexes, setMeasurementWindowIndexes] = useState<number[]>([0]);
   const [measurementSpaceModes, setMeasurementSpaceModes] = useState<Record<number, "dimensions" | "area">>({});
   const [measurementFields, setMeasurementFields] = useState<MeasurementField[]>([]);
@@ -584,6 +652,8 @@ export function App() {
   });
   const [customerSearch, setCustomerSearch] = useState("");
   const [customerOwnerId, setCustomerOwnerId] = useState("ALL");
+  const [customerSort, setCustomerSort] = useState<"DEFAULT" | "RESPONSE">("DEFAULT");
+  const [customerResponseChartVisible, setCustomerResponseChartVisible] = useState(true);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [showCustomerForm, setShowCustomerForm] = useState(false);
   const [showCustomerSheetsModal, setShowCustomerSheetsModal] = useState(false);
@@ -593,6 +663,8 @@ export function App() {
   const [workOrderTab, setWorkOrderTab] = useState("SENT");
   const [workOrderSort, setWorkOrderSort] = useState<"DUE" | "ASSIGNED">("DUE");
   const [workOrderDateFilter, setWorkOrderDateFilter] = useState("");
+  const [calendarVisible, setCalendarVisible] = useState(true);
+  const [showCompletedCalendarOrders, setShowCompletedCalendarOrders] = useState(false);
   const [showWorkOrderForm, setShowWorkOrderForm] = useState(false);
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>([""]);
   const [expandedDashboardOrderId, setExpandedDashboardOrderId] = useState<string | null>(null);
@@ -630,6 +702,7 @@ export function App() {
   const [historyMonth, setHistoryMonth] = useState(() => localDateKey(new Date().toISOString()).slice(0, 7));
   const [googleCalendarConnected, setGoogleCalendarConnected] = useState(false);
   const [googleCalendarBusy, setGoogleCalendarBusy] = useState(false);
+  const [googleCalendarExpanded, setGoogleCalendarExpanded] = useState(false);
   const [googleCalendarLastSync, setGoogleCalendarLastSync] = useState("");
   const [googleCalendarMessage, setGoogleCalendarMessage] = useState("");
   const [googleCalendarEvents, setGoogleCalendarEvents] = useState<GoogleCalendarDisplayEvent[]>([]);
@@ -691,15 +764,19 @@ export function App() {
   const isManager = activeMembership?.role === "OWNER" || activeMembership?.role === "MANAGER";
   const isCompanyOwner = activeMembership?.role === "OWNER";
   const isEmployeeUser = activeMembership?.role === "EMPLOYEE" || activeMembership?.is_employee === true;
+  const isSalesLead = Boolean(activeMembership?.is_sales_lead);
+  const isInstallationLead = Boolean(activeMembership?.is_installation_lead);
+  const canViewCompanyWorkOrders = isManager || isSalesLead || isInstallationLead;
+  const canAssignWorkOrders = canViewCompanyWorkOrders;
   const isExternalEmployee = Boolean(activeMembership?.is_external);
   const attendanceBreakThresholdMs = activeMembership?.is_minor ? 4.5 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000;
-  const canAccessCustomers = isCompanyOwner || activeMembership?.is_salesperson === true;
-  const canManageAttendance = isManager || activeMembership?.role === "ACCOUNTANT";
+  const canAccessCustomers = isCompanyOwner || isSalesLead || activeMembership?.is_salesperson === true;
+  const canManageAttendance = isManager || isInstallationLead || activeMembership?.role === "ACCOUNTANT";
   const selectedEntry = entries.find((entry) => entry.id === selectedId) ?? null;
   const visibleCustomers = useMemo(() => {
     const query = customerSearch.trim().toLocaleLowerCase("sk");
-    return customers.filter((customer) =>
-      (isCompanyOwner ? customerOwnerId === "ALL" || customer.salesperson_id === customerOwnerId : customer.salesperson_id === session?.user.id)
+    const filteredCustomers = customers.filter((customer) =>
+      ((isCompanyOwner || isSalesLead) ? customerOwnerId === "ALL" || customer.salesperson_id === customerOwnerId : customer.salesperson_id === session?.user.id)
       && (!query || [
         customer.full_name,
         customer.location,
@@ -708,7 +785,11 @@ export function App() {
         customer.contact_details,
       ].some((value) => value.toLocaleLowerCase("sk").includes(query))),
     );
-  }, [customerOwnerId, customerSearch, customers, isCompanyOwner, session?.user.id]);
+    if (customerSort !== "RESPONSE") return filteredCustomers;
+    const responseOrder: Record<CustomerStatus, number> = { NO_RESPONSE: 0, APPROVED: 1, REJECTED: 2 };
+    return filteredCustomers.slice().sort((left, right) => responseOrder[left.status] - responseOrder[right.status]
+      || left.full_name.localeCompare(right.full_name, "sk"));
+  }, [customerOwnerId, customerSearch, customerSort, customers, isCompanyOwner, session?.user.id]);
   const selectedPaymentRequest = paymentRequests.find((request) => request.id === selectedPaymentRequestId) ?? null;
   const profileName =
     session?.user.user_metadata.full_name ??
@@ -913,6 +994,7 @@ export function App() {
       const nextUserId = nextSession?.user.id ?? null;
       authUserId.current = nextUserId;
       setSession(nextSession);
+      setIsPasswordRecovery(event === "PASSWORD_RECOVERY");
       const signedOut = event === "SIGNED_OUT";
       const switchedUser = event === "SIGNED_IN" && previousUserId !== null && nextUserId !== previousUserId;
       if (!signedOut && !switchedUser) return;
@@ -979,7 +1061,7 @@ export function App() {
 
       const { data: memberRows, error: memberError } = await client
         .from("memberships")
-        .select("id, company_id, user_id, email, full_name, role, is_employee, is_salesperson, is_external, is_minor, active, deactivated_at, created_at")
+        .select("id, company_id, user_id, email, full_name, role, is_employee, is_salesperson, is_sales_lead, is_installation_lead, is_external, is_minor, active, deactivated_at, created_at")
         .eq("user_id", session.user.id);
       if (!alive) return;
       if (memberError) {
@@ -1106,7 +1188,7 @@ export function App() {
         .order("worked_at", { ascending: false }),
       client
         .from("memberships")
-        .select("id, company_id, user_id, email, full_name, role, is_employee, is_salesperson, is_external, is_minor, active, deactivated_at, created_at")
+        .select("id, company_id, user_id, email, full_name, role, is_employee, is_salesperson, is_sales_lead, is_installation_lead, is_external, is_minor, active, deactivated_at, created_at")
         .eq("company_id", activeCompanyId)
         .order("created_at"),
     ]);
@@ -1637,7 +1719,7 @@ export function App() {
     setBusy(true);
     setError("");
     const { error: signInError } = await client.auth.signInWithPassword({
-      email: loginEmail.trim(),
+      email: authEmailForLogin(loginEmail),
       password: loginPassword,
     });
     setBusy(false);
@@ -1646,6 +1728,80 @@ export function App() {
       return;
     }
     setLoginPassword("");
+  };
+
+  const registerWithEmail = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!client) return;
+    if (registrationPassword.length < 6) {
+      setError("Heslo musí mať aspoň 6 znakov.");
+      return;
+    }
+    if (registrationPassword !== registrationPasswordConfirmation) {
+      setError("Heslá sa nezhodujú.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const { data, error: registrationError } = await client.auth.signUp({
+      email: loginEmail.trim().toLowerCase(),
+      password: registrationPassword,
+      options: { emailRedirectTo: window.location.origin },
+    });
+    setBusy(false);
+    if (registrationError) {
+      setError(registrationError.message);
+      return;
+    }
+    setRegistrationPassword("");
+    setRegistrationPasswordConfirmation("");
+    setNotice(data.session
+      ? "Účet bol vytvorený a môžete pokračovať."
+      : "Účet bol vytvorený. Potvrďte registráciu cez odkaz v e-maile.");
+  };
+
+  const sendPasswordReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!client) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const { error: resetError } = await client.auth.resetPasswordForEmail(authEmailForLogin(loginEmail), {
+      redirectTo: window.location.origin,
+    });
+    setBusy(false);
+    if (resetError) {
+      setError(resetError.message);
+      return;
+    }
+    setPasswordResetSent(true);
+    setNotice("Ak vám účet existuje, poslali sme vám e-mail s odkazom na nastavenie nového hesla.");
+  };
+
+  const updatePassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!client) return;
+    if (newPassword.length < 6) {
+      setError("Nové heslo musí mať aspoň 6 znakov.");
+      return;
+    }
+    if (newPassword !== newPasswordConfirmation) {
+      setError("Heslá sa nezhodujú.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    const { error: updateError } = await client.auth.updateUser({ password: newPassword });
+    setBusy(false);
+    if (updateError) {
+      setError(updateError.message);
+      return;
+    }
+    setNewPassword("");
+    setNewPasswordConfirmation("");
+    setIsPasswordRecovery(false);
+    setNotice("Heslo bolo úspešne zmenené.");
   };
 
   const connectGoogleCalendar = async () => {
@@ -1774,7 +1930,7 @@ export function App() {
     else {
       const { data: refreshed, error: refreshError } = await client
         .from("memberships")
-        .select("id, company_id, user_id, email, full_name, role, is_employee, is_salesperson, is_external, is_minor, active, deactivated_at, created_at")
+        .select("id, company_id, user_id, email, full_name, role, is_employee, is_salesperson, is_sales_lead, is_installation_lead, is_external, is_minor, active, deactivated_at, created_at")
         .eq("user_id", session?.user.id ?? "");
       if (refreshError) setError(refreshError.message);
       else {
@@ -1808,8 +1964,8 @@ export function App() {
   const saveEntry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!client || !activeMembership || !session) return;
-    if (!isEmployeeUser) {
-      setError("Pracovné záznamy môže pridávať iba člen s právom zamestnanca.");
+    if (!activeMembership.active) {
+      setError("Pracovné záznamy môže pridávať iba aktívny člen firmy.");
       return;
     }
     const form = new FormData(event.currentTarget);
@@ -2136,12 +2292,14 @@ export function App() {
 
   const updateMemberPermissions = async (
     membership: Membership,
-    permission: "is_employee" | "is_salesperson" | "is_external" | "is_minor",
+    permission: "is_employee" | "is_salesperson" | "is_sales_lead" | "is_installation_lead" | "is_external" | "is_minor",
     enabled: boolean,
   ) => {
     if (!client) return;
     const nextEmployee = permission === "is_employee" ? enabled : Boolean(membership.is_employee);
     const nextSalesperson = permission === "is_salesperson" ? enabled : Boolean(membership.is_salesperson);
+    const nextSalesLead = permission === "is_sales_lead" ? enabled : Boolean(membership.is_sales_lead);
+    const nextInstallationLead = permission === "is_installation_lead" ? enabled : Boolean(membership.is_installation_lead);
     const nextExternal = permission === "is_external" ? enabled : Boolean(membership.is_external);
     const nextMinor = permission === "is_minor"
       ? enabled
@@ -2157,13 +2315,15 @@ export function App() {
         p_is_salesperson: nextSalesperson,
         p_is_external: nextExternal,
         p_is_minor: nextMinor,
+        p_is_sales_lead: nextSalesLead,
+        p_is_installation_lead: nextInstallationLead,
       });
       if (permissionError) throw permissionError;
       setRoster((current) => current.map((member) => member.id === membership.id
-        ? { ...member, is_employee: nextEmployee, is_salesperson: nextSalesperson, is_external: nextExternal, is_minor: nextMinor }
+        ? { ...member, is_employee: nextEmployee, is_salesperson: nextSalesperson, is_sales_lead: nextSalesLead, is_installation_lead: nextInstallationLead, is_external: nextExternal, is_minor: nextMinor }
         : member));
       setMemberships((current) => current.map((member) => member.id === membership.id
-        ? { ...member, is_employee: nextEmployee, is_salesperson: nextSalesperson, is_external: nextExternal, is_minor: nextMinor }
+        ? { ...member, is_employee: nextEmployee, is_salesperson: nextSalesperson, is_sales_lead: nextSalesLead, is_installation_lead: nextInstallationLead, is_external: nextExternal, is_minor: nextMinor }
         : member));
     } catch (reason: unknown) {
       setError(errorText(reason));
@@ -2178,7 +2338,7 @@ export function App() {
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const selectedAssigneeIds = form.getAll("assignee_ids").map(String).filter(Boolean);
-    const assigneeIds = isManager ? selectedAssigneeIds : session?.user.id ? [session.user.id] : [];
+    const assigneeIds = canAssignWorkOrders ? selectedAssigneeIds : session?.user.id ? [session.user.id] : [];
     const timeToArrange = form.get("time_to_arrange") === "on";
     const startsAt = timeToArrange ? "" : String(form.get("starts_at") ?? "");
     const endsAt = timeToArrange ? "" : String(form.get("ends_at") ?? "");
@@ -2754,6 +2914,7 @@ export function App() {
         downloadMeasurementReport(order, measurement, customer, measurementFields);
         setNotice("Zameranie bolo uložené a stiahnuté do zariadenia.");
       }
+      clearMeasurementDraft();
       setSelectedMeasurementOrderId(null);
       setSelectedMeasurementCustomerId(null);
       setMeasurementSavedRecordId(null);
@@ -2839,6 +3000,81 @@ export function App() {
     } finally {
       setMeasurementSettingsBusy(false);
     }
+  };
+
+  useEffect(() => {
+    if ((!selectedMeasurementOrderId && !selectedMeasurementCustomerId) || !activeCompanyId || !session?.user.id || editingMeasurement) {
+      if (editingMeasurement) {
+        setMeasurementDraft(null);
+        setMeasurementDraftHydrationKey("editing");
+      }
+      return;
+    }
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId);
+    const rawDraft = window.localStorage.getItem(key);
+    if (!rawDraft) {
+      setMeasurementDraft(null);
+      setMeasurementDraftHydrationKey(`${key}:empty`);
+      setMeasurementWindowIndexes([0]);
+      setMeasurementSpaceModes({ 0: "dimensions" });
+      return;
+    }
+    try {
+      const parsed = JSON.parse(rawDraft) as Partial<MeasurementDraft>;
+      if (!parsed.values || !Array.isArray(parsed.windowIndexes) || !parsed.spaceModes) throw new Error("Neplatný formát rozpracovaného zamerania.");
+      const draft = {
+        values: parsed.values as Record<string, string>,
+        windowIndexes: parsed.windowIndexes,
+        spaceModes: parsed.spaceModes as Record<number, "dimensions" | "area">,
+        updatedAt: parsed.updatedAt ?? new Date().toISOString(),
+      };
+      setMeasurementDraft(draft);
+      setMeasurementDraftHydrationKey(`${key}:${draft.updatedAt}`);
+      setMeasurementWindowIndexes(draft.windowIndexes.length ? draft.windowIndexes : [0]);
+      setMeasurementSpaceModes(draft.spaceModes);
+    } catch (reason: unknown) {
+      window.localStorage.removeItem(key);
+      setMeasurementDraft(null);
+      setMeasurementDraftHydrationKey(`${key}:invalid`);
+      setError(`Rozpracované zameranie sa nepodarilo načítať: ${errorText(reason)}`);
+    }
+  }, [activeCompanyId, editingMeasurement, selectedMeasurementCustomerId, selectedMeasurementOrderId, session?.user.id]);
+
+  const saveMeasurementDraft = (form: HTMLFormElement) => {
+    if (!activeCompanyId || !session?.user.id || editingMeasurement || measurementSavedRecordId) return;
+    const values: Record<string, string> = {};
+    for (const [name, value] of new FormData(form).entries()) {
+      if (typeof value === "string") values[name] = value;
+    }
+    const windowIndexes = Object.keys(values)
+      .filter((name) => name.startsWith("window_room_"))
+      .map((name) => Number(name.slice("window_room_".length)))
+      .filter((index) => Number.isInteger(index))
+      .sort((a, b) => a - b);
+    const spaceModes = Object.fromEntries(windowIndexes.map((index) => [
+      index,
+      values[`window_size_mode_${index}`] === "area" ? "area" : "dimensions",
+    ])) as Record<number, "dimensions" | "area">;
+    const draft: MeasurementDraft = {
+      values,
+      windowIndexes: windowIndexes.length ? windowIndexes : measurementWindowIndexes,
+      spaceModes: Object.keys(spaceModes).length ? spaceModes : measurementSpaceModes,
+      updatedAt: new Date().toISOString(),
+    };
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId);
+    try {
+      window.localStorage.setItem(key, JSON.stringify(draft));
+      setMeasurementDraft(draft);
+    } catch (reason: unknown) {
+      setError(`Rozpracované zameranie sa nepodarilo automaticky uložiť: ${errorText(reason)}`);
+    }
+  };
+
+  const clearMeasurementDraft = () => {
+    if (!activeCompanyId || !session?.user.id) return;
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId);
+    window.localStorage.removeItem(key);
+    setMeasurementDraft(null);
   };
 
   const addMeasurementField = () => {
@@ -3277,6 +3513,39 @@ export function App() {
     setBusy(false);
   };
 
+  const changeProfilePassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!client || !session?.user.email) return;
+    if (profileNewPassword.length < 6) {
+      setProfilePasswordError("Nové heslo musí mať aspoň 6 znakov.");
+      return;
+    }
+    if (profileNewPassword !== profileNewPasswordConfirmation) {
+      setProfilePasswordError("Nové heslá sa nezhodujú.");
+      return;
+    }
+    setBusy(true);
+    setProfilePasswordError("");
+    setProfilePasswordNotice("");
+    try {
+      const { error: verifyError } = await client.auth.signInWithPassword({
+        email: authEmailForLogin(session.user.email),
+        password: profileCurrentPassword,
+      });
+      if (verifyError) throw new Error("Aktuálne heslo nie je správne.");
+      const { error: updateError } = await client.auth.updateUser({ password: profileNewPassword });
+      if (updateError) throw updateError;
+      setProfileCurrentPassword("");
+      setProfileNewPassword("");
+      setProfileNewPasswordConfirmation("");
+      setProfilePasswordNotice("Heslo bolo úspešne zmenené.");
+    } catch (reason: unknown) {
+      setProfilePasswordError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const saveCompanyBillingDetails = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!client || !activeCompanyId || !isManager) return;
@@ -3326,7 +3595,7 @@ export function App() {
       if (createError) throw createError;
       const { data: refreshed, error: refreshError } = await client
         .from("memberships")
-        .select("id, company_id, user_id, email, full_name, role, is_employee, is_salesperson, is_external, is_minor, active, deactivated_at, created_at")
+        .select("id, company_id, user_id, email, full_name, role, is_employee, is_salesperson, is_sales_lead, is_installation_lead, is_external, is_minor, active, deactivated_at, created_at")
         .eq("user_id", session?.user.id ?? "");
       if (refreshError) throw refreshError;
       const memberRows = (refreshed ?? []) as Membership[];
@@ -3501,16 +3770,16 @@ export function App() {
       .filter((entry) => {
         const date = new Date(entry.worked_at);
         return date.getMonth() === now.getMonth() && date.getFullYear() === now.getFullYear()
-          && (isManager || entry.user_id === session?.user.id);
+          && (canManageAttendance || entry.user_id === session?.user.id);
       });
-  }, [entries, isManager, session?.user.id]);
+  }, [entries, canManageAttendance, session?.user.id]);
   const monthHours = useMemo(
     () => monthlyEntries.reduce((sum, entry) => sum + Number(entry.hours), 0),
     [monthlyEntries],
   );
   const visibleEntries = useMemo(
-    () => isManager ? entries : entries.filter((entry) => entry.user_id === session?.user.id),
-    [entries, isManager, session?.user.id],
+    () => canManageAttendance ? entries : entries.filter((entry) => entry.user_id === session?.user.id),
+    [entries, canManageAttendance, session?.user.id],
   );
   const employeeMonthSummary = useMemo(() => {
     const totalsByUser = new Map<string, { hours: number; entries: number }>();
@@ -4051,6 +4320,25 @@ export function App() {
     return <main className="center-page"><div className="loading-card"><span /><span /></div></main>;
   }
 
+  if (isPasswordRecovery && session) {
+    return (
+      <main className="center-page">
+        <section className="center-card">
+          <Brand />
+          <span className="eyebrow">OBNOVA HESLA</span>
+          <h1>Nastavte si nové heslo</h1>
+          <p className="muted">Zvoľte si nové heslo pre účet {session.user.email ?? ""}.</p>
+          <form className="form-stack" onSubmit={(event) => void updatePassword(event)}>
+            <label className="field"><span>Nové heslo</span><input type="password" autoComplete="new-password" minLength={6} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
+            <label className="field"><span>Potvrdiť nové heslo</span><input type="password" autoComplete="new-password" minLength={6} value={newPasswordConfirmation} onChange={(event) => setNewPasswordConfirmation(event.target.value)} required /></label>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Ukladám…" : "Nastaviť nové heslo"}</button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
   if (!session) {
     return (
       <main className="landing">
@@ -4070,11 +4358,31 @@ export function App() {
             <button className="button button-quiet email-login-toggle" type="button" onClick={() => { setShowEmailLogin((shown) => !shown); setError(""); }}>
               {showEmailLogin ? "Skryť prihlásenie e-mailom" : "Prihlásiť sa e-mailom"}
             </button>
-            {showEmailLogin && <form className="email-login-form" onSubmit={(event) => void signInWithEmail(event)}>
-              <label className="field"><span>E-mail</span><input type="email" autoComplete="username" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} required /></label>
-              <label className="field"><span>Heslo</span><input type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} required /></label>
-              <button className="button button-outline" type="submit" disabled={busy}>{busy ? "Prihlasujem…" : "Prihlásiť sa"}</button>
-            </form>}
+            {showEmailLogin && (showPasswordReset
+              ? <form className="email-login-form" onSubmit={(event) => void sendPasswordReset(event)}>
+                <label className="field"><span>E-mail</span><input type="email" autoComplete="username" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} required /></label>
+                <p className="password-reset-help">Pošleme vám bezpečný odkaz, cez ktorý si nastavíte nové heslo.</p>
+                {passwordResetSent && <p className="notice" role="status">Skontrolujte si e-mailovú schránku.</p>}
+                <div className="password-reset-actions">
+                  <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Odosielam…" : "Poslať odkaz na e-mail"}</button>
+                  <button className="button button-quiet" type="button" onClick={() => { setShowPasswordReset(false); setPasswordResetSent(false); setError(""); setNotice(""); }}>Späť na prihlásenie</button>
+                </div>
+              </form>
+              : showEmailRegistration
+              ? <form className="email-login-form" onSubmit={(event) => void registerWithEmail(event)}>
+                <label className="field"><span>E-mail</span><input type="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} required /></label>
+                <label className="field"><span>Heslo</span><input type="password" autoComplete="new-password" value={registrationPassword} onChange={(event) => setRegistrationPassword(event.target.value)} minLength={6} required /></label>
+                <label className="field"><span>Potvrdiť heslo</span><input type="password" autoComplete="new-password" value={registrationPasswordConfirmation} onChange={(event) => setRegistrationPasswordConfirmation(event.target.value)} minLength={6} required /></label>
+                <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Registrujem…" : "Registrovať sa"}</button>
+                <button className="button button-quiet" type="button" onClick={() => { setShowEmailRegistration(false); setError(""); setNotice(""); }}>Späť na prihlásenie</button>
+              </form>
+              : <form className="email-login-form" onSubmit={(event) => void signInWithEmail(event)}>
+                <label className="field"><span>E-mail</span><input type="email" autoComplete="username" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} required /></label>
+                <label className="field"><span>Heslo</span><input type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} required /></label>
+                <button className="button button-outline" type="submit" disabled={busy}>{busy ? "Prihlasujem…" : "Prihlásiť sa"}</button>
+                <button className="button button-quiet password-reset-link" type="button" onClick={() => { setShowPasswordReset(true); setPasswordResetSent(false); setError(""); }}>Zabudli ste heslo?</button>
+                <button className="button button-quiet password-reset-link" type="button" onClick={() => { setShowEmailRegistration(true); setError(""); setNotice(""); }}>Vytvoriť nový účet</button>
+              </form>)}
             <div className="trust-note"><ShieldCheck size={16} /> Súkromné priestory pre každú firmu</div>
             {error && <p className="form-error" role="alert">{error}</p>}
           </div>
@@ -4361,13 +4669,13 @@ export function App() {
         </section>
       </div>}
       <section className="records-section">
-        <div className="section-title-row"><div><h2><ClipboardList size={17} /> Neprítomnosti</h2><p>{isManager ? "Žiadosti celého tímu." : "Vaše žiadosti o neprítomnosť."}</p></div><span className="count-pill">{(isManager ? absenceRequests : absenceRequests.filter((request) => request.user_id === session?.user.id)).length} žiadostí</span></div>
+        <div className="section-title-row"><div><h2><ClipboardList size={17} /> Neprítomnosti</h2><p>{canManageAttendance ? "Žiadosti celého tímu." : "Vaše žiadosti o neprítomnosť."}</p></div><span className="count-pill">{(canManageAttendance ? absenceRequests : absenceRequests.filter((request) => request.user_id === session?.user.id)).length} žiadostí</span></div>
         {(() => {
-          const visibleAbsences = (isManager ? absenceRequests : absenceRequests.filter((request) => request.user_id === session?.user.id))
+          const visibleAbsences = (canManageAttendance ? absenceRequests : absenceRequests.filter((request) => request.user_id === session?.user.id))
             .slice()
             .sort((a, b) => (a.status === "PENDING") === (b.status === "PENDING") ? b.start_date.localeCompare(a.start_date) : a.status === "PENDING" ? -1 : 1);
           if (visibleAbsences.length === 0) {
-            return <div className="panel empty-state"><span className="soft-icon"><Palmtree size={19} /></span><strong>Zatiaľ žiadne žiadosti o neprítomnosť</strong><p>{isManager ? "Keď niekto nahlási neprítomnosť, zobrazí sa tu." : "Nahláste dovolenku, home office alebo inú neprítomnosť vyššie."}</p></div>;
+            return <div className="panel empty-state"><span className="soft-icon"><Palmtree size={19} /></span><strong>Zatiaľ žiadne žiadosti o neprítomnosť</strong><p>{canManageAttendance ? "Keď niekto nahlási neprítomnosť, zobrazí sa tu." : "Nahláste dovolenku, home office alebo inú neprítomnosť vyššie."}</p></div>;
           }
           return <div className="work-order-list">{visibleAbsences.map((request) => {
             const member = roster.find((person) => person.user_id === request.user_id);
@@ -4378,17 +4686,17 @@ export function App() {
                 <span className={`status-pill status-${request.status.toLowerCase()}`}>{absenceStatusName(request.status)}</span>
               </div>
               <div className="work-order-meta">
-                {isManager && <span><Users size={14} />{member?.full_name || member?.email || "Bývalý zamestnanec"}</span>}
+                {canManageAttendance && <span><Users size={14} />{member?.full_name || member?.email || "Bývalý zamestnanec"}</span>}
                 <span><Clock3 size={14} />{dateLabel(`${request.start_date}T12:00:00`)} – {dateLabel(`${request.end_date}T12:00:00`)}{request.start_time && request.end_time ? ` · ${request.start_time.slice(0, 5)} – ${request.end_time.slice(0, 5)}` : " · celý deň"}</span>
               </div>
               {request.note && <p className="work-order-description">{request.note}</p>}
               {request.review_note && <p className="work-order-description"><b>Poznámka vedenia:</b> {request.review_note}</p>}
               {request.attachment_path && <button type="button" className="button button-outline button-small" onClick={() => void openAbsenceAttachment(request.attachment_path!)}><Paperclip size={13} /> {request.attachment_file_name || "Príloha"}</button>}
-              {isManager && request.status === "PENDING" && <div className="absence-actions">
+              {canManageAttendance && request.status === "PENDING" && <div className="absence-actions">
                 <button className="button button-primary button-small" disabled={busy} onClick={() => void reviewAbsenceRequest(request.id, "APPROVED")}>Schváliť</button>
                 <button className="button button-outline button-small" disabled={busy} onClick={() => void reviewAbsenceRequest(request.id, "REJECTED")}>Zamietnuť</button>
               </div>}
-              {!isManager && request.status === "PENDING" && <div className="absence-actions">
+              {!canManageAttendance && request.status === "PENDING" && <div className="absence-actions">
                 <button className="button button-outline button-small" disabled={busy} onClick={() => void cancelAbsenceRequest(request.id)}>Zrušiť žiadosť</button>
               </div>}
             </article>;
@@ -4400,6 +4708,31 @@ export function App() {
 
   const renderCustomers = () => {
     const salespeople = roster.filter((member) => member.active && member.is_salesperson);
+    const canEditCustomers = isCompanyOwner || activeMembership?.is_salesperson === true;
+    const customerOverview = customers.filter((customer) =>
+      isCompanyOwner ? customerOwnerId === "ALL" || customer.salesperson_id === customerOwnerId : customer.salesperson_id === session?.user.id
+    );
+    const customerResponseCounts = {
+      approved: customerOverview.filter((customer) => customer.status === "APPROVED").length,
+      rejected: customerOverview.filter((customer) => customer.status === "REJECTED").length,
+      noResponse: customerOverview.filter((customer) => customer.status === "NO_RESPONSE").length,
+    };
+    const customerOverviewTotal = customerOverview.length;
+    const approvedAngle = customerOverviewTotal ? customerResponseCounts.approved / customerOverviewTotal * 360 : 0;
+    const rejectedAngle = customerOverviewTotal ? customerResponseCounts.rejected / customerOverviewTotal * 360 : 0;
+    let customerPieStart = -90;
+    const customerPieSegments = [
+      { key: "approved", angle: approvedAngle, color: "var(--customer-approved)", depthColor: "var(--customer-approved-depth)" },
+      { key: "rejected", angle: rejectedAngle, color: "var(--customer-rejected)", depthColor: "var(--customer-rejected-depth)" },
+      { key: "no-response", angle: customerOverviewTotal ? customerResponseCounts.noResponse / customerOverviewTotal * 360 : 0, color: "var(--customer-no-response)", depthColor: "var(--customer-no-response-depth)" },
+    ].map((segment) => {
+      const startAngle = customerPieStart;
+      customerPieStart += segment.angle;
+      return { ...segment, startAngle, endAngle: customerPieStart, path: describeCustomerPieSlice(startAngle, customerPieStart), offset: getCustomerPieOffset(startAngle, customerPieStart) };
+    });
+    const approvedConnector = getCustomerPieConnectorPoint(approvedAngle ? -90 : -90, approvedAngle ? -90 + approvedAngle : -90);
+    const rejectedConnector = getCustomerPieConnectorPoint(-90 + approvedAngle, -90 + approvedAngle + rejectedAngle);
+    const noResponseConnector = getCustomerPieConnectorPoint(-90 + approvedAngle + rejectedAngle, 270);
     return (
       <section className="content-page">
         <header className="dashboard-title-row">
@@ -4411,8 +4744,41 @@ export function App() {
             <button className="button button-outline button-small" onClick={printCustomers}><Printer size={14} /> Exportovať PDF</button>
           </div>
         </header>
+        {customerResponseChartVisible && <section className="panel customer-response-overview">
+          <div className="customer-response-toolbar"><span className="count-pill">{customerOverviewTotal} zákazníkov</span><button type="button" className="button button-quiet button-small" onClick={() => setCustomerResponseChartVisible(false)}>Skryť graf</button></div>
+          <div className="customer-response-content">
+            <div className="customer-response-stage">
+              <svg className="customer-response-connectors" viewBox="0 0 430 220" preserveAspectRatio="none" aria-hidden="true">
+                <defs>
+                  <marker id="customer-arrow-approved" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M 0 0 L 12 6 L 0 12 z" fill="var(--customer-approved-depth)" /></marker>
+                  <marker id="customer-arrow-rejected" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M 0 0 L 12 6 L 0 12 z" fill="var(--customer-rejected-depth)" /></marker>
+                  <marker id="customer-arrow-no-response" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M 0 0 L 12 6 L 0 12 z" fill="var(--customer-no-response-depth)" /></marker>
+                </defs>
+                <path d={`M 322 48 C 300 48, 285 58, ${approvedConnector.x} ${approvedConnector.y}`} stroke="var(--customer-approved-depth)" markerEnd="url(#customer-arrow-approved)" />
+                <path d={`M 215 190 C 215 175, 215 160, ${rejectedConnector.x} ${rejectedConnector.y}`} stroke="var(--customer-rejected-depth)" markerEnd="url(#customer-arrow-rejected)" />
+                <path d={`M 108 48 C 132 48, 148 58, ${noResponseConnector.x} ${noResponseConnector.y}`} stroke="var(--customer-no-response-depth)" markerEnd="url(#customer-arrow-no-response)" />
+              </svg>
+              <div className="customer-response-chart" role="img" aria-label={`Schválené: ${customerResponseCounts.approved}, zamietnuté: ${customerResponseCounts.rejected}, bez odpovede: ${customerResponseCounts.noResponse}`}>
+                <svg className="customer-response-pie" viewBox="0 0 200 150" aria-hidden="true">
+                  {customerOverviewTotal ? customerPieSegments.filter((segment) => segment.angle > 0).map((segment) => (
+                    <g key={segment.key} transform={`translate(${segment.offset.x} ${segment.offset.y})`}>
+                      <path d={segment.path} transform="translate(0 11)" fill={segment.depthColor} />
+                      <path d={segment.path} fill={segment.color} />
+                    </g>
+                  )) : <circle cx="100" cy="68" r="62" fill="#dce8dd" />}
+                </svg>
+                <div className="customer-response-chart-hole"><strong>{customerOverviewTotal}</strong><span>celkom</span></div>
+              </div>
+              <div className="customer-response-callout customer-response-callout-approved"><i className="customer-response-dot customer-response-approved" /><span>Schválené <strong>{customerResponseCounts.approved}</strong></span></div>
+              <div className="customer-response-callout customer-response-callout-rejected"><i className="customer-response-dot customer-response-rejected" /><span>Zamietnuté <strong>{customerResponseCounts.rejected}</strong></span></div>
+              <div className="customer-response-callout customer-response-callout-no-response"><i className="customer-response-dot customer-response-no-response" /><span>Bez odpovede <strong>{customerResponseCounts.noResponse}</strong></span></div>
+            </div>
+          </div>
+        </section>}
+        {!customerResponseChartVisible && <button type="button" className="button button-outline button-small customer-response-show" onClick={() => setCustomerResponseChartVisible(true)}>Zobraziť graf odpovedí</button>}
         <section className="panel customer-toolbar">
           <label className="field customer-search"><span>Vyhľadávanie</span><span className="search-input"><Search size={16} /><input type="search" value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="Meno, lokalita, produkt alebo kontakt" /></span></label>
+          <label className="field"><span>Usporiadať podľa</span><select value={customerSort} onChange={(event) => setCustomerSort(event.target.value as "DEFAULT" | "RESPONSE")}><option value="DEFAULT">Pôvodné poradie</option><option value="RESPONSE">Odpovede zákazníkov</option></select></label>
           {isCompanyOwner && <label className="field"><span>Obchodník</span><select value={customerOwnerId} onChange={(event) => setCustomerOwnerId(event.target.value)}><option value="ALL">Všetci obchodníci</option>{salespeople.map((member) => <option key={member.user_id} value={member.user_id}>{member.full_name || member.email}</option>)}</select></label>}
         </section>
         {activeMembership?.is_salesperson && showCustomerSheetsModal && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
@@ -4502,9 +4868,9 @@ export function App() {
                 const salesperson = roster.find((member) => member.user_id === customer.salesperson_id);
                 return <tr key={customer.id}>
                   <td>{dateLabel(`${customer.customer_date}T12:00:00`)}</td><td><strong>{customer.full_name}</strong></td><td>{customer.location}</td><td>{customer.lead_source}</td><td>{customer.product}</td><td>{customer.quote_sent_date ? dateLabel(`${customer.quote_sent_date}T12:00:00`) : "—"}</td><td>{customer.contact_details}</td><td>{customer.estimated_price === null ? "Bez ceny" : `${hoursLabel(Number(customer.estimated_price))} €`}</td>
-                  <td><select aria-label={`Stav zákazníka ${customer.full_name}`} value={customer.status} disabled={busy} onChange={(event) => void changeCustomerStatus(customer, event.target.value as CustomerStatus)}><option value="APPROVED">Schválená</option><option value="REJECTED">Zamietnutá</option><option value="NO_RESPONSE">Bez odpovede</option></select><small className={`customer-status customer-status-${customer.status.toLowerCase()}`}>{customerStatusName(customer.status)}</small></td>
+                  <td><select aria-label={`Stav zákazníka ${customer.full_name}`} value={customer.status} disabled={busy || !canEditCustomers} onChange={(event) => void changeCustomerStatus(customer, event.target.value as CustomerStatus)}><option value="APPROVED">Schválená</option><option value="REJECTED">Zamietnutá</option><option value="NO_RESPONSE">Bez odpovede</option></select><small className={`customer-status customer-status-${customer.status.toLowerCase()}`}>{customerStatusName(customer.status)}</small></td>
                   {isCompanyOwner && <td>{salesperson?.full_name || salesperson?.email || "—"}</td>}
-                  <td><div className="customer-row-actions"><button className="button button-outline button-small" onClick={() => { setEditingCustomer(customer); setError(""); setNotice(""); setShowCustomerForm(true); }}><Pencil size={13} /> Upraviť</button><button className="button button-danger button-small" disabled={busy} onClick={() => void deleteCustomer(customer)}><Trash2 size={13} /> Vymazať</button></div></td>
+                  <td>{canEditCustomers && <div className="customer-row-actions"><button className="button button-outline button-small" onClick={() => { setEditingCustomer(customer); setError(""); setNotice(""); setShowCustomerForm(true); }}><Pencil size={13} /> Upraviť</button><button className="button button-danger button-small" disabled={busy} onClick={() => void deleteCustomer(customer)}><Trash2 size={13} /> Vymazať</button></div>}</td>
                 </tr>;
               })}</tbody>
             </table></div>}
@@ -4515,7 +4881,7 @@ export function App() {
 
   const renderWorkOrders = () => {
     const employees = roster.filter((member) => member.active && (member.role === "EMPLOYEE" || member.is_employee));
-    const measurementOrders = workOrders.filter((order) => order.status !== "DONE" && (isManager || (order.assignees ?? []).some(
+    const measurementOrders = workOrders.filter((order) => order.status !== "DONE" && (canViewCompanyWorkOrders || (order.assignees ?? []).some(
       (assignment) => assignment.user_id === session?.user.id && assignment.accepted_at && !assignment.declined_at,
     )));
     const measurementCustomers = customers.filter((customer) => measurementCustomerIds.includes(customer.id));
@@ -4523,7 +4889,15 @@ export function App() {
     const measuredBySalesperson = (order: WorkOrder) => order.status === "MEASURED"
       && (order.assignees ?? []).some((assignment) => assignment.accepted_at && !assignment.declined_at
         && roster.some((member) => member.user_id === assignment.user_id && member.is_salesperson));
-    const categories = isManager
+    const calendarOrderCompleted = (order: WorkOrder) => {
+      if (order.status === "DONE") return true;
+      if (!workOrderMeasurementIds.includes(order.id)) return false;
+      const assigneeIds = (order.assignees ?? []).length
+        ? (order.assignees ?? []).filter((assignment) => !assignment.declined_at).map((assignment) => assignment.user_id)
+        : [order.assignee_id];
+      return assigneeIds.some((userId) => roster.some((member) => member.user_id === userId && member.is_salesperson));
+    };
+    const categories = canViewCompanyWorkOrders
       ? [
         { id: "SENT", label: "Poslané zamestnancom", count: workOrders.filter((order) => order.status !== "DONE" && (order.assignees ?? []).some((assignment) => !assignment.accepted_at && !assignment.declined_at)).length },
         { id: "RETURNED", label: "Vrátené", count: workOrders.filter((order) => order.status !== "DONE" && (order.assignees ?? []).some((assignment) => assignment.declined_at && !assignment.reassigned_at)).length },
@@ -4544,16 +4918,16 @@ export function App() {
       if (workOrderDateFilter && order.due_date !== workOrderDateFilter) return false;
       if (workOrderTab === "ALL") return true;
       if (workOrderTab === "MEASUREMENTS") return workOrderMeasurementIds.includes(order.id);
-      if (workOrderTab === "SENT") return isManager
+      if (workOrderTab === "SENT") return canViewCompanyWorkOrders
         ? order.status !== "DONE" && (order.assignees ?? []).some((assignment) => !assignment.accepted_at && !assignment.declined_at)
         : Boolean(currentAssignment && !currentAssignment.accepted_at && !currentAssignment.declined_at);
-      if (workOrderTab === "RETURNED") return isManager
+      if (workOrderTab === "RETURNED") return canViewCompanyWorkOrders
         ? order.status !== "DONE" && (order.assignees ?? []).some((assignment) => assignment.declined_at && !assignment.reassigned_at)
         : Boolean(currentAssignment?.declined_at);
       if (workOrderTab === "ACCEPTED") return order.status === "ASSIGNED" && (order.assignees ?? []).some((assignment) => assignment.accepted_at && !assignment.declined_at);
       if (workOrderTab === "WORKING") return ["IN_PROGRESS", "WORKING"].includes(order.status) || order.status === "MEASURED" && !measuredBySalesperson(order);
       if (workOrderTab === "MINE") return Boolean(currentAssignment?.accepted_at && !currentAssignment.declined_at) && order.status !== "DONE" && !(activeMembership?.is_salesperson && order.status === "MEASURED");
-      if (workOrderTab === "DONE") return isManager
+      if (workOrderTab === "DONE") return canViewCompanyWorkOrders
         ? order.status === "DONE" || measuredBySalesperson(order)
         : Boolean(currentAssignment && !currentAssignment.declined_at && (order.status === "DONE" || currentAssignment.accepted_at && activeMembership?.is_salesperson && order.status === "MEASURED"));
       return true;
@@ -4562,13 +4936,13 @@ export function App() {
         return left.due_date.localeCompare(right.due_date) || (left.starts_at ?? "").localeCompare(right.starts_at ?? "");
       }
       const getAssignmentDate = (order: WorkOrder) => {
-        const matchingAssignments = (order.assignees ?? []).filter((assignment) => isManager || assignment.user_id === session?.user.id);
+        const matchingAssignments = (order.assignees ?? []).filter((assignment) => canViewCompanyWorkOrders || assignment.user_id === session?.user.id);
         return matchingAssignments.map((assignment) => assignment.created_at).sort()[0] ?? order.created_at;
       };
       return getAssignmentDate(left).localeCompare(getAssignmentDate(right));
     });
     const calendarOrders = workOrders.flatMap((order) => {
-      if (order.status === "DONE") return [];
+      if (order.status === "DONE" && !showCompletedCalendarOrders) return [];
       const assignments = order.assignees ?? [];
       const assigneeIds = assignments.length
         ? assignments
@@ -4576,7 +4950,7 @@ export function App() {
           .map((assignment) => assignment.user_id)
         : [order.assignee_id];
       return [...new Set(assigneeIds)]
-        .filter((userId) => isCompanyOwner
+        .filter((userId) => canViewCompanyWorkOrders
           ? calendarEmployeeFilter === "ALL" || calendarEmployeeFilter === userId
           : userId === session?.user.id)
         .map((userId) => ({
@@ -4614,9 +4988,12 @@ export function App() {
     const calendarCellCount = Math.ceil((calendarOffset + calendarDayCount) / 7) * 7;
     const calendarCells = Array.from({ length: calendarCellCount }, (_, index) => {
       const day = index - calendarOffset + 1;
-      return day > 0 && day <= calendarDayCount
-        ? `${workOrderMonth}-${String(day).padStart(2, "0")}`
-        : null;
+      if (day <= 0) return null;
+      if (day <= calendarDayCount) return `${workOrderMonth}-${String(day).padStart(2, "0")}`;
+      const nextMonth = new Date(calendarMonthStart);
+      nextMonth.setMonth(nextMonth.getMonth() + 1);
+      const nextMonthKey = localDateKey(nextMonth).slice(0, 7);
+      return `${nextMonthKey}-${String(day - calendarDayCount).padStart(2, "0")}`;
     });
     const visibleCalendarWorkOrderIds = new Set(calendarOrders.map(({ order }) => order.id));
     const displayedGoogleCalendarEvents = googleCalendarEventsMonth === workOrderMonth
@@ -4678,7 +5055,7 @@ export function App() {
     const renderCalendarAssignees = (order: WorkOrder) => {
       const assignees = calendarAssignees(order);
       if (!assignees.length) return null;
-      return <span className="calendar-assignees" aria-label={`Priradení: ${assignees.map((member) => member.full_name || member.email).join(", ")}`}>
+      return       <span className="calendar-assignees" aria-label={`Priradení: ${assignees.map((member) => member.full_name || member.email).join(", ")}`}>
         {assignees.slice(0, 3).map((member) => {
           const name = member.full_name || member.email;
           return <span className="calendar-assignee-avatar" key={member.user_id} title={name}>{calendarInitials(name)}</span>;
@@ -4693,13 +5070,15 @@ export function App() {
         : "Bez času";
     const mobileAgendaDates = new Set([
       ...calendarOrders
-        .filter(({ order }) => order.status !== "DONE")
+      .filter(({ order }) => showCompletedCalendarOrders || !calendarOrderCompleted(order) || order.due_date >= today)
         .map(({ order }) => order.due_date),
       ...calendarCells.filter((day): day is string => Boolean(day && day >= today)),
     ]);
     const calendarDaysWithEvents = [...mobileAgendaDates].sort().flatMap((day) => {
       const items = getCalendarDayItems(day).filter((item) =>
-        item.kind === "order" ? item.order.status !== "DONE" : day >= today
+        item.kind === "order"
+          ? showCompletedCalendarOrders || !calendarOrderCompleted(item.order) || day >= today
+          : day >= today
       );
       return items.length ? [{ day, items }] : [];
     });
@@ -4789,15 +5168,15 @@ export function App() {
           if (event.target === event.currentTarget) setShowWorkOrderForm(false);
         }}>
           <section className="panel work-order-create-panel work-order-create-modal" role="dialog" aria-modal="true" aria-labelledby="new-work-order-title">
-            <div className="modal-heading"><div><span className="eyebrow">ZÁKAZKY</span><h2 id="new-work-order-title">{isManager ? "Priradiť novú zákazku" : "Pridať vlastnú zákazku"}</h2><p>{isManager ? "Zamestnanec zákazku prijme alebo odmietne." : "Nová zákazka sa pridá do vášho zoznamu."}</p></div><button type="button" className="logout-button" aria-label="Zavrieť formulár" onClick={() => setShowWorkOrderForm(false)}><X size={18} /></button></div>
-          {isManager && employees.length === 0
+            <div className="modal-heading"><div><span className="eyebrow">ZÁKAZKY</span><h2 id="new-work-order-title">{canAssignWorkOrders ? "Priradiť novú zákazku" : "Pridať vlastnú zákazku"}</h2><p>{canAssignWorkOrders ? "Zamestnanec zákazku prijme alebo odmietne." : "Nová zákazka sa pridá do vášho zoznamu."}</p></div><button type="button" className="logout-button" aria-label="Zavrieť formulár" onClick={() => setShowWorkOrderForm(false)}><X size={18} /></button></div>
+            {canAssignWorkOrders && employees.length === 0
             ? <p className="muted">Najskôr pridajte do tímu aktívneho zamestnanca.</p>
             : <form className="form-stack work-order-form" onSubmit={(event) => void createWorkOrder(event)}>
               <div className="form-grid">
                 <label className="field"><span>Názov zákazky</span><input name="title" minLength={2} maxLength={140} placeholder="napr. Elektroinštalácia rodinného domu" required /></label>
                 <label className="field"><span>Typ zákazky</span><select name="work_type" defaultValue="INSTALLATION"><option value="MEASUREMENT">Zameranie</option><option value="INSTALLATION">Montáž</option><option value="REPAIR">Oprava</option><option value="OTHER">Iné</option></select></label>
                 {canAccessCustomers && <label className="field"><span>Zákazník <small>voliteľné</small></span><select name="customer_id" defaultValue=""><option value="">Bez zákazníka</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name}</option>)}</select></label>}
-                {isManager && <div className="field">
+                {canAssignWorkOrders && <div className="field">
                   <span>Priradiť zamestnancom</span>
                   <div className="assignee-picker">
                     {selectedAssigneeIds.map((assigneeId, index) => <div className="assignee-picker-row" key={`assignee-${index}`}>
@@ -4842,6 +5221,8 @@ export function App() {
                 <button type="button" className={`button button-small ${calendarDisplayMode === "COMPACT" ? "button-primary" : "button-outline"}`} aria-pressed={calendarDisplayMode === "COMPACT"} onClick={() => setCalendarDisplayMode("COMPACT")}>Kompaktné</button>
                 <button type="button" className={`button button-small ${calendarDisplayMode === "DETAIL" ? "button-primary" : "button-outline"}`} aria-pressed={calendarDisplayMode === "DETAIL"} onClick={() => setCalendarDisplayMode("DETAIL")}>Detailné</button>
               </div>
+              <button type="button" className={`button button-small ${showCompletedCalendarOrders ? "button-primary" : "button-outline"}`} aria-pressed={showCompletedCalendarOrders} onClick={() => setShowCompletedCalendarOrders((visible) => !visible)}>{showCompletedCalendarOrders ? "Skryť dokončené" : "Zobraziť dokončené"}</button>
+              <button type="button" className="button button-outline button-small calendar-visibility-toggle" onClick={() => setCalendarVisible((visible) => !visible)}>{calendarVisible ? "Skryť kalendár" : "Zobraziť kalendár"}</button>
               <button className="button button-outline button-small calendar-expand-toggle" onClick={() => setCalendarExpanded((expanded) => !expanded)}>{calendarExpanded ? "Zmenšiť kalendár" : "Roztiahnuť kalendár"}</button>
               <div className="attendance-month-switch calendar-month-switch">
               <button className="employee-hours-toggle" aria-label="Predchádzajúci mesiac" onClick={() => {
@@ -4858,27 +5239,10 @@ export function App() {
               </div>
             </div>
           </div>
-          {activeMembership?.active && <div className="calendar-google-sync">
-            <div><strong>Google Kalendár</strong><small>{googleCalendarConnected
-              ? `Prepojený · udalosti sa zobrazujú iba na čítanie${googleCalendarLastSync ? ` · zákazky synchronizované ${timeLabel(googleCalendarLastSync)}` : ""}`
-              : "Prepojte svoj Google účet na zobrazenie udalostí a obojsmernú synchronizáciu priradených zákaziek."}</small></div>
-            <div className="calendar-google-actions">
-              {googleCalendarConnected && <button className="button button-outline button-small" disabled={googleCalendarBusy} onClick={() => {
-                setGoogleCalendarBusy(true);
-                void syncGoogleCalendarNow().catch((reason: unknown) => setGoogleCalendarMessage(errorText(reason))).finally(() => setGoogleCalendarBusy(false));
-              }}>{googleCalendarBusy ? "Synchronizujem…" : "Synchronizovať teraz"}</button>}
-              <button className="button button-outline button-small" disabled={googleCalendarBusy} onClick={() => void connectGoogleCalendar()}>
-                {googleCalendarBusy ? "Pripájam…" : googleCalendarConnected ? "Znovu pripojiť účet" : "Prepojiť Google"}
-              </button>
-            </div>
-            {googleCalendarMessage && <p className="form-error" role="alert">{googleCalendarMessage}</p>}
-            {googleCalendarEventsLoading && <p className="calendar-google-events-status" role="status">Načítavam udalosti Google Kalendára…</p>}
-            {googleCalendarEventsError && <p className="form-error" role="alert">{googleCalendarEventsError}</p>}
-          </div>}
-          {googleCalendarConnected && <div className="calendar-legend">
+          {calendarVisible && googleCalendarConnected && <div className="calendar-legend">
             <span className="calendar-legend-item"><i className="calendar-google-event-swatch" />Osobné udalosti z Google Kalendára</span>
           </div>}
-          {isCompanyOwner && calendarEmployees.length > 0 && <div className="calendar-legend" aria-label="Farby zákaziek podľa zamestnanca">
+          {calendarVisible && isCompanyOwner && calendarEmployees.length > 0 && <div className="calendar-legend" aria-label="Farby zákaziek podľa zamestnanca">
             <label className="calendar-employee-filter"><span>Zamestnanec</span><select value={calendarEmployeeFilter} onChange={(event) => setCalendarEmployeeFilter(event.target.value)}>
               <option value="ALL">Všetci zamestnanci</option>
               {calendarEmployees.map(({ userId, member }) => <option key={userId} value={userId}>{member?.full_name || member?.email}</option>)}
@@ -4888,25 +5252,26 @@ export function App() {
               {member?.full_name || member?.email}
             </span>)}
           </div>}
-          {calendarAbsences.length > 0 && <div className="calendar-legend" aria-label="Legenda neprítomností">
+          {calendarVisible && calendarAbsences.length > 0 && <div className="calendar-legend" aria-label="Legenda neprítomností">
             <span className="calendar-legend-item"><i className="calendar-absence-swatch" />Schválená neprítomnosť</span>
           </div>}
-          <div className="calendar-legend" aria-label="Legenda typov zákaziek">
+          {calendarVisible && <div className="calendar-legend" aria-label="Legenda typov zákaziek">
             <span className="calendar-legend-item"><i className="calendar-order-kind calendar-order-kind-measurement" />Zameranie</span>
             <span className="calendar-legend-item"><i className="calendar-order-kind calendar-order-kind-installation" />Montáž</span>
             <span className="calendar-legend-item"><i className="calendar-order-kind calendar-order-kind-repair" />Oprava</span>
             <span className="calendar-legend-item"><i className="calendar-order-kind calendar-order-kind-other" />Iné</span>
-          </div>
-          <div className={`work-order-calendar ${calendarExpanded ? "work-order-calendar-expanded" : ""} ${calendarDisplayMode === "DETAIL" ? "calendar-detail-mode" : ""}`} role="grid" aria-label="Kalendár zákaziek">
+          </div>}
+          {calendarVisible && <div className={`work-order-calendar ${calendarExpanded ? "work-order-calendar-expanded" : ""} ${calendarDisplayMode === "DETAIL" ? "calendar-detail-mode" : ""}`} role="grid" aria-label="Kalendár zákaziek">
             {["Po", "Ut", "St", "Št", "Pi", "So", "Ne"].map((weekday) => <div className="calendar-weekday" role="columnheader" key={weekday}>{weekday}</div>)}
             {calendarCells.map((day, index) => {
               const dayItems = day ? getCalendarDayItems(day) : [];
-              return <div className={`calendar-day ${day ? "" : "calendar-day-empty"}`} role="gridcell" key={`${day ?? "empty"}-${index}`}>
+              const isOutsideMonth = Boolean(day && !day.startsWith(workOrderMonth));
+              return <div className={`calendar-day ${day ? "" : "calendar-day-empty"} ${isOutsideMonth ? "calendar-day-outside-month" : ""} ${day === today ? "calendar-day-today" : ""}`} role="gridcell" aria-current={day === today ? "date" : undefined} key={`${day ?? "empty"}-${index}`}>
                 {day && <><strong className="calendar-day-number">{Number(day.slice(-2))}</strong>{dayItems.map((item) => renderCalendarItem(item, day))}</>}
               </div>;
             })}
-          </div>
-          <div className={`calendar-agenda ${calendarDisplayMode === "DETAIL" ? "calendar-detail-mode" : ""}`} aria-label="Udalosti kalendára zoradené podľa dňa">
+          </div>}
+          {calendarVisible && <div className={`calendar-agenda ${calendarDisplayMode === "DETAIL" ? "calendar-detail-mode" : ""}`} aria-label="Udalosti kalendára zoradené podľa dňa">
             {calendarDaysWithEvents.length
               ? calendarDaysWithEvents.map(({ day, items }) => <section className="calendar-agenda-day" key={day}>
                 <header className="calendar-agenda-date">
@@ -4914,7 +5279,7 @@ export function App() {
                   <span>{new Intl.DateTimeFormat("sk-SK", { weekday: "long", day: "numeric", month: "long" }).format(new Date(`${day}T12:00:00`))}</span>
                 </header>
                 <div className="calendar-agenda-items">{items.map((item) => item.kind === "order" ? <button
-                  className={`calendar-agenda-item calendar-agenda-order calendar-agenda-${item.order.work_type.toLowerCase()}`}
+                  className={`calendar-agenda-item calendar-agenda-order calendar-agenda-${item.order.work_type.toLowerCase()} ${calendarOrderCompleted(item.order) ? "calendar-agenda-completed" : "calendar-agenda-pending"}`}
                   style={getCalendarEmployeeColor(item.userId)}
                   key={`agenda-order-${item.order.id}-${item.userId}`}
                   onClick={() => setSelectedCalendarOrder(item.order)}
@@ -4950,7 +5315,30 @@ export function App() {
                 </div>)}</div>
               </section>)
               : <p className="calendar-agenda-empty">V tomto mesiaci zatiaľ nie sú naplánované žiadne udalosti ani zákazky.</p>}
-          </div>
+          </div>}
+          {activeMembership?.active && calendarVisible && <section className={`calendar-google-panel ${googleCalendarExpanded ? "is-expanded" : ""}`}>
+            <button type="button" className="calendar-google-summary" aria-expanded={googleCalendarExpanded} onClick={() => setGoogleCalendarExpanded((expanded) => !expanded)}>
+              <span><strong>Google Kalendár</strong><small>{googleCalendarConnected ? "Účet je prepojený" : "Účet nie je prepojený"}</small></span>
+              <span>{googleCalendarExpanded ? "Skryť" : "Rozbaliť"} <ChevronDown size={15} /></span>
+            </button>
+            {googleCalendarExpanded && <div className="calendar-google-sync">
+              <div><strong>Google Kalendár</strong><small>{googleCalendarConnected
+                ? `Prepojený · udalosti sa zobrazujú iba na čítanie${googleCalendarLastSync ? ` · zákazky synchronizované ${timeLabel(googleCalendarLastSync)}` : ""}`
+                : "Prepojte svoj Google účet na zobrazenie udalostí a obojsmernú synchronizáciu priradených zákaziek."}</small></div>
+              <div className="calendar-google-actions">
+                {googleCalendarConnected && <button className="button button-outline button-small" disabled={googleCalendarBusy} onClick={() => {
+                  setGoogleCalendarBusy(true);
+                  void syncGoogleCalendarNow().catch((reason: unknown) => setGoogleCalendarMessage(errorText(reason))).finally(() => setGoogleCalendarBusy(false));
+                }}>{googleCalendarBusy ? "Synchronizujem…" : "Synchronizovať teraz"}</button>}
+                <button className="button button-outline button-small" disabled={googleCalendarBusy} onClick={() => void connectGoogleCalendar()}>
+                  {googleCalendarBusy ? "Pripájam…" : googleCalendarConnected ? "Znovu pripojiť účet" : "Prepojiť Google"}
+                </button>
+              </div>
+              {googleCalendarMessage && <p className="form-error" role="alert">{googleCalendarMessage}</p>}
+              {googleCalendarEventsLoading && <p className="calendar-google-events-status" role="status">Načítavam udalosti Google Kalendára…</p>}
+              {googleCalendarEventsError && <p className="form-error" role="alert">{googleCalendarEventsError}</p>}
+            </div>}
+          </section>}
         </section>
         <nav className="work-order-tabs" aria-label="Podkarty zákaziek">
           {categories.map((category) => <button key={category.id} type="button" className={`work-order-tab ${workOrderTab === category.id ? "active" : ""}`} onClick={() => setWorkOrderTab(category.id)}>
@@ -4964,14 +5352,14 @@ export function App() {
           }
         }} />}
         <section className="records-section">
-          <div className="section-title-row"><div><h2><ClipboardList size={17} /> Zoznam zákaziek</h2><p>{isManager ? "Zákazky celej firmy." : "Zákazky priradené vám."}</p></div><span className="count-pill">{filteredWorkOrders.length} zákaziek</span></div>
+          <div className="section-title-row"><div><h2><ClipboardList size={17} /> Zoznam zákaziek</h2><p>{canViewCompanyWorkOrders ? "Zákazky celej firmy." : "Zákazky priradené vám."}</p></div><span className="count-pill">{filteredWorkOrders.length} zákaziek</span></div>
           <div className="panel work-order-filter-bar">
             <label className="field"><span>Usporiadať podľa</span><select value={workOrderSort} onChange={(event) => setWorkOrderSort(event.target.value as "DUE" | "ASSIGNED")}><option value="DUE">Najbližšieho termínu</option><option value="ASSIGNED">Dátumu pridelenia</option></select></label>
             <label className="field"><span>Filtrovať podľa termínu</span><input type="date" value={workOrderDateFilter} onChange={(event) => setWorkOrderDateFilter(event.target.value)} /></label>
             {workOrderDateFilter && <button className="button button-quiet button-small" onClick={() => setWorkOrderDateFilter("")}>Zrušiť filter</button>}
           </div>
           {workOrders.length === 0
-            ? <div className="panel empty-state"><span className="soft-icon"><ClipboardList size={19} /></span><strong>Zatiaľ tu nie sú žiadne zákazky</strong><p>{isManager ? "Priraďte prvú zákazku pracovníkovi." : "Keď vám vlastník priradí zákazku, zobrazí sa tu."}</p></div>
+            ? <div className="panel empty-state"><span className="soft-icon"><ClipboardList size={19} /></span><strong>Zatiaľ tu nie sú žiadne zákazky</strong><p>{canViewCompanyWorkOrders ? "Priraďte prvú zákazku pracovníkovi." : "Keď vám vlastník priradí zákazku, zobrazí sa tu."}</p></div>
             : filteredWorkOrders.length === 0
               ? <div className="panel empty-state"><strong>V tejto podkarte nie sú zákazky</strong><p>Zmeňte filter alebo vyberte inú podkartu.</p></div>
               : <div className="work-order-list">{filteredWorkOrders.map((workOrder) => {
@@ -5018,7 +5406,7 @@ export function App() {
                     <button className="button button-danger button-small" disabled={busy} onClick={() => void rejectWorkOrder(workOrder.id)}>Odmietnuť zákazku</button>
                   </div>
                 </div>}
-                {isManager && workOrder.status !== "DONE" && assignments.some((assignment) => assignment.declined_at && !assignment.reassigned_at) && <div className="work-order-reassign-panel">
+                {canAssignWorkOrders && workOrder.status !== "DONE" && assignments.some((assignment) => assignment.declined_at && !assignment.reassigned_at) && <div className="work-order-reassign-panel">
                   <span>Zákazku odmietol zamestnanec: {assigneeMembers.filter(({ assignment }) => assignment.declined_at && !assignment.reassigned_at).map(({ member }) => member?.full_name || member?.email || "Zamestnanec").join(", ")}.</span>
                   {canReassignTo.length > 0
                     ? <form className="work-order-reassign-form" onSubmit={(event) => void reassignDeclinedWorkOrder(event, workOrder)}>
@@ -5054,6 +5442,7 @@ export function App() {
                     setMeasurementSavedRecordId(null);
                     setEditingMeasurement(null);
                     setMeasurementWindowIndexes([0]);
+                    setMeasurementSpaceModes({ 0: "dimensions" });
                     setSelectedMeasurementOrderId(workOrder.id);
                     setSelectedMeasurementCustomerId(null);
                     setWorkOrderPopupId(null);
@@ -5244,21 +5633,21 @@ export function App() {
                     </div>
                   </article>)}</div>}
             </section>
-            <form key={editingMeasurement?.id ?? "new"} className="measurement-form form-stack" onSubmit={(event) => void saveWorkOrderMeasurement(event, order, measurementCustomer)}>
-              <div className="section-title-row"><div><h3>{measurementSavedRecordId ? "Záznam je uložený" : editingMeasurement ? "Upraviť zameranie" : "Nové zameranie"}</h3><p>{measurementSavedRecordId ? "Údaje sú uložené. Môžete zopakovať odoslanie alebo stiahnuť súbor." : order?.status === "DONE" ? "Záznamy dokončenej zákazky možno stiahnuť, ale nie upravovať." : "Vyplňte technické údaje a rozmery jednotlivých priestorov."}</p></div></div>
+            <form key={`${editingMeasurement?.id ?? "new"}:${measurementDraftHydrationKey}`} className="measurement-form form-stack" onChange={(event) => saveMeasurementDraft(event.currentTarget)} onSubmit={(event) => void saveWorkOrderMeasurement(event, order, measurementCustomer)}>
+              <div className="section-title-row"><div><h3>{measurementSavedRecordId ? "Záznam je uložený" : editingMeasurement ? "Upraviť zameranie" : "Nové zameranie"}</h3><p>{measurementSavedRecordId ? "Údaje sú uložené. Môžete zopakovať odoslanie alebo stiahnuť súbor." : order?.status === "DONE" ? "Záznamy dokončenej zákazky možno stiahnuť, ale nie upravovať." : "Vyplňte technické údaje a rozmery jednotlivých priestorov. Rozpracované údaje sa automaticky ukladajú do tohto zariadenia."}</p></div></div>
               <fieldset className="measurement-fieldset" disabled={busy || measurementLoading || Boolean(measurementSavedRecordId)}>
                 <div className="form-grid">
                   {measurementFields.filter((field) => field.active && field.scope === "measurement").map((field) => {
                     const value = editingCustomFields?.values?.[field.id];
                     return <label className="field" key={field.id}><span>{field.label}{field.required && " *"}</span>
                       {field.type === "select" || field.type === "boolean"
-                        ? <select name={`measurement_field_${field.id}`} defaultValue={String(value ?? "")} required={field.required}>
+                        ? <select name={`measurement_field_${field.id}`} defaultValue={measurementDraft?.values[`measurement_field_${field.id}`] ?? String(value ?? "")} required={field.required}>
                           <option value="">Vyberte</option>
                           {field.type === "boolean"
                             ? <><option value="true">Áno</option><option value="false">Nie</option></>
                             : (field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
-                        : <input name={`measurement_field_${field.id}`} type={field.type} maxLength={field.type === "text" ? 1000 : undefined} defaultValue={String(value ?? "")} required={field.required} />}
+                        : <input name={`measurement_field_${field.id}`} type={field.type} maxLength={field.type === "text" ? 1000 : undefined} defaultValue={measurementDraft?.values[`measurement_field_${field.id}`] ?? String(value ?? "")} required={field.required} />}
                     </label>;
                   })}
                 </div>
@@ -5274,7 +5663,7 @@ export function App() {
                       });
                     }}>Odobrať</button>}</div>
                     <div className="form-grid">
-                      <label className="field"><span>Priestor</span><input name={`window_room_${index}`} maxLength={160} defaultValue={editingMeasurement?.windows[index]?.room ?? ""} placeholder="napr. Obývačka – ľavé okno" required /></label>
+                      <label className="field"><span>Priestor</span><input name={`window_room_${index}`} maxLength={160} defaultValue={measurementDraft?.values[`window_room_${index}`] ?? editingMeasurement?.windows[index]?.room ?? ""} placeholder="napr. Obývačka – ľavé okno" required /></label>
                       <label className="field"><span>Spôsob zadania</span><select name={`window_size_mode_${index}`} value={measurementSpaceModes[index] ?? editingMeasurement?.windows[index]?.size_mode ?? "dimensions"} onChange={(event) => {
                         const mode = event.target.value as "dimensions" | "area";
                         setMeasurementSpaceModes((current) => ({ ...current, [index]: mode }));
@@ -5283,26 +5672,26 @@ export function App() {
                         <option value="area">Plocha v m²</option>
                       </select></label>
                       {(measurementSpaceModes[index] ?? editingMeasurement?.windows[index]?.size_mode ?? "dimensions") === "area"
-                        ? <label className="field"><span>Plocha (m²)</span><input type="number" name={`window_area_${index}`} min="0.01" max="999999" step="0.01" defaultValue={editingMeasurement?.windows[index]?.size_mode === "area" ? editingMeasurement.windows[index].area ?? "" : ""} required /></label>
+                        ? <label className="field"><span>Plocha (m²)</span><input type="number" name={`window_area_${index}`} min="0.01" max="999999" step="0.01" defaultValue={measurementDraft?.values[`window_area_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? editingMeasurement.windows[index].area ?? "" : "")} required /></label>
                         : <>
-                          <label className="field"><span>Šírka (mm)</span><input type="number" name={`window_width_${index}`} min="1" max="99999" step="1" defaultValue={editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.width ?? ""} required /></label>
-                          <label className="field"><span>Výška (mm)</span><input type="number" name={`window_height_${index}`} min="1" max="99999" step="1" defaultValue={editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.height ?? ""} required /></label>
+                          <label className="field"><span>Šírka (mm)</span><input type="number" name={`window_width_${index}`} min="1" max="99999" step="1" defaultValue={measurementDraft?.values[`window_width_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.width ?? "")} required /></label>
+                          <label className="field"><span>Výška (mm)</span><input type="number" name={`window_height_${index}`} min="1" max="99999" step="1" defaultValue={measurementDraft?.values[`window_height_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.height ?? "")} required /></label>
                         </>}
                       {measurementFields.filter((field) => field.active && field.scope === "window").map((field) => {
                         const value = editingCustomFields?.windows?.[index]?.[field.id]
                           ?? (field.id === "guide_type" ? editingMeasurement?.windows[index]?.guide_type : undefined);
                         return <label className="field" key={field.id}><span>{field.label}{field.required && " *"}</span>
                           {field.type === "select" || field.type === "boolean"
-                            ? <select name={`window_field_${field.id}_${index}`} defaultValue={String(value ?? "")} required={field.required}>
+                            ? <select name={`window_field_${field.id}_${index}`} defaultValue={measurementDraft?.values[`window_field_${field.id}_${index}`] ?? String(value ?? "")} required={field.required}>
                               <option value="">Vyberte</option>
                               {field.type === "boolean"
                                 ? <><option value="true">Áno</option><option value="false">Nie</option></>
                                 : (field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                             </select>
-                            : <input name={`window_field_${field.id}_${index}`} type={field.type} maxLength={field.type === "text" ? 1000 : undefined} defaultValue={String(value ?? "")} required={field.required} />}
+                            : <input name={`window_field_${field.id}_${index}`} type={field.type} maxLength={field.type === "text" ? 1000 : undefined} defaultValue={measurementDraft?.values[`window_field_${field.id}_${index}`] ?? String(value ?? "")} required={field.required} />}
                         </label>;
                       })}
-                      <label className="field measurement-window-note"><span>Poznámka <small>voliteľná</small></span><input name={`window_note_${index}`} maxLength={1000} defaultValue={editingMeasurement?.windows[index]?.note ?? ""} /></label>
+                      <label className="field measurement-window-note"><span>Poznámka <small>voliteľná</small></span><input name={`window_note_${index}`} maxLength={1000} defaultValue={measurementDraft?.values[`window_note_${index}`] ?? editingMeasurement?.windows[index]?.note ?? ""} /></label>
                     </div>
                     <button type="button" className="button button-outline button-small" disabled={measurementWindowIndexes.length >= 50} onClick={() => {
                       const nextIndex = Math.max((editingMeasurement?.windows.length ?? 0) - 1, ...measurementWindowIndexes) + 1;
@@ -5313,8 +5702,8 @@ export function App() {
                 </div>
               </fieldset>
               <div className="form-grid">
-                <label className="field"><span>Email zákazníka <small>voliteľný kontakt v zázname</small></span><input type="email" name="customer_email" maxLength={254} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={editingMeasurement ? editingMeasurement.customer_email ?? "" : measurementCustomer?.contact_details.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] ?? ""} placeholder="zakaznik@email.sk" /></label>
-                <label className="field"><span>Telefón <small>voliteľný</small></span><input type="tel" name="customer_phone" maxLength={40} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={editingMeasurement ? editingMeasurement.customer_phone ?? "" : order?.contact_phone ?? ""} placeholder="+421 900 000 000" /></label>
+                <label className="field"><span>Email zákazníka <small>voliteľný kontakt v zázname</small></span><input type="email" name="customer_email" maxLength={254} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={measurementDraft?.values.customer_email ?? (editingMeasurement ? editingMeasurement.customer_email ?? "" : measurementCustomer?.contact_details.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] ?? "")} placeholder="zakaznik@email.sk" /></label>
+                <label className="field"><span>Telefón <small>voliteľný</small></span><input type="tel" name="customer_phone" maxLength={40} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={measurementDraft?.values.customer_phone ?? (editingMeasurement ? editingMeasurement.customer_phone ?? "" : order?.contact_phone ?? "")} placeholder="+421 900 000 000" /></label>
               </div>
               {error && <p className="form-error" role="alert">{error}</p>}
               <div className="form-actions">
@@ -5582,8 +5971,11 @@ export function App() {
     );
   };
 
-  const renderProfile = () => (
-    <section className="content-page">
+  const renderProfile = () => {
+    const isGoogleAuthUser = session?.user.app_metadata?.provider === "google"
+      || session?.user.identities?.some((identity) => identity.provider === "google") === true;
+    return (
+      <section className="content-page">
       <header className="dashboard-title-row"><div><span className="eyebrow">OSOBNÉ NASTAVENIA</span><h1>Môj profil</h1><p>Upravte zobrazované meno a nastavenia účtu.</p></div></header>
       <form className="panel form-panel form-stack profile-form" onSubmit={(event) => void saveProfile(event)}>
         <label className="field"><span>Meno a priezvisko</span><input value={profileFullName} onChange={(event) => setProfileFullName(event.target.value)} minLength={2} maxLength={120} required /></label>
@@ -5592,6 +5984,15 @@ export function App() {
         {notice && <p className="invite-success" role="status">{notice}</p>}
         <div className="form-actions"><button className="button button-primary" disabled={busy}>{busy ? "Ukladám…" : "Uložiť profil"}</button></div>
       </form>
+      {!isGoogleAuthUser && <form className="panel form-panel form-stack profile-form" onSubmit={(event) => void changeProfilePassword(event)}>
+        <div><h2>Zmena hesla</h2><p className="muted">Zadajte aktuálne heslo a nastavte si nové.</p></div>
+        <label className="field"><span>Aktuálne heslo</span><input type="password" value={profileCurrentPassword} onChange={(event) => setProfileCurrentPassword(event.target.value)} autoComplete="current-password" required /></label>
+        <label className="field"><span>Nové heslo</span><input type="password" value={profileNewPassword} onChange={(event) => setProfileNewPassword(event.target.value)} minLength={6} autoComplete="new-password" required /></label>
+        <label className="field"><span>Potvrdiť nové heslo</span><input type="password" value={profileNewPasswordConfirmation} onChange={(event) => setProfileNewPasswordConfirmation(event.target.value)} minLength={6} autoComplete="new-password" required /></label>
+        {profilePasswordError && <p className="form-error" role="alert">{profilePasswordError}</p>}
+        {profilePasswordNotice && <p className="invite-success" role="status">{profilePasswordNotice}</p>}
+        <div className="form-actions"><button className="button button-primary" disabled={busy}>{busy ? "Mením heslo…" : "Zmeniť heslo"}</button></div>
+      </form>}
       {client && session && <PushNotificationSettings client={client} userId={session.user.id} />}
       <section className="panel form-panel account-actions">
         <div><h2>Prihlasovací účet</h2><p>Aktuálne ste prihlásený ako {session?.user.email ?? "—"}.</p></div>
@@ -5729,7 +6130,8 @@ export function App() {
         </form>
       </section>}
     </section>
-  );
+    );
+  };
 
   const renderAdmin = () => (
     <section className="content-page">
@@ -5811,7 +6213,7 @@ export function App() {
           <div className="member-list">{roster.filter((member) => member.active).map((member) => <div className="member-row" key={member.id}>
             <span className="avatar">{initials(member.full_name || member.email)}</span>
             <span className="member-name"><strong>{member.full_name || member.email}</strong><small>{member.email}</small></span>
-            <span className={`status-pill role-${member.role.toLowerCase()}`}>{member.role === "ACCOUNTANT" ? `Účtovník ${member.is_employee ? "zamestnaný" : "externý"}` : member.role === "EMPLOYEE" && member.is_external ? "Zamestnanec externý" : roleName(member.role)}</span>
+            <span className={`status-pill role-${member.role.toLowerCase()}`}>{memberRoleLabel(member)}</span>
             {member.role !== "OWNER" && (activeMembership?.role === "OWNER" || member.role === "EMPLOYEE") && <button className="logout-button" aria-label={`Odstrániť ${member.email}`} onClick={() => void removeMember(member)} disabled={busy}><X size={16} /></button>}
           </div>)}</div>
         </section>
@@ -5833,7 +6235,7 @@ export function App() {
         </section>}
       </div>
       {isManager && <section className="panel form-panel form-stack">
-        <div className="panel-heading"><div><h2><ShieldCheck size={17} /> Práva členov tímu</h2><p>Účtovník môže byť zároveň zamestnancom; externý zamestnanec sa eviduje bez automatického odpočítania prestávky.</p></div></div>
+        <div className="panel-heading"><div><h2><ShieldCheck size={17} /> Práva členov tímu</h2><p>Účtovník môže byť zároveň zamestnancom. Úlohy vedúcich určujú, ku ktorým firemným údajom a úkonom má člen prístup.</p></div></div>
         <div className="member-list">{roster.filter((member) => member.active && (member.role === "EMPLOYEE" || member.role === "ACCOUNTANT" || member.role === "MANAGER" || member.role === "OWNER" && member.user_id === session?.user.id)).map((member) => <div className="member-row permissions-member-row" key={member.id}>
           <span className="avatar">{initials(member.full_name || member.email)}</span>
           <span className="member-name"><strong>{member.full_name || member.email}</strong><small>{member.email}</small></span>
@@ -5845,6 +6247,8 @@ export function App() {
           {member.role === "EMPLOYEE" && <label className="permission-toggle"><input type="checkbox" checked={Boolean(member.is_external)} disabled={busy} onChange={(event) => void updateMemberPermissions(member, "is_external", event.target.checked)} /> Externý (bez odpočítania prestávky)</label>}
           {(member.role === "EMPLOYEE" || member.is_employee) && <label className="permission-toggle"><input type="checkbox" checked={Boolean(member.is_minor)} disabled={busy || Boolean(member.is_external)} onChange={(event) => void updateMemberPermissions(member, "is_minor", event.target.checked)} /> Mladistvý (prestávka po 4,5 h)</label>}
           <label className="permission-toggle"><input type="checkbox" checked={Boolean(member.is_salesperson)} disabled={busy} onChange={(event) => void updateMemberPermissions(member, "is_salesperson", event.target.checked)} /> Obchodník</label>
+          {(member.role === "EMPLOYEE" || member.is_employee) && <label className="permission-toggle"><input type="checkbox" checked={Boolean(member.is_sales_lead)} disabled={busy} onChange={(event) => void updateMemberPermissions(member, "is_sales_lead", event.target.checked)} /> Vedúci predaja</label>}
+          {(member.role === "EMPLOYEE" || member.is_employee) && <label className="permission-toggle"><input type="checkbox" checked={Boolean(member.is_installation_lead)} disabled={busy} onChange={(event) => void updateMemberPermissions(member, "is_installation_lead", event.target.checked)} /> Vedúci montážnikov</label>}
         </div>)}</div>
       </section>}
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -5991,30 +6395,74 @@ export function App() {
             <div className="content-page">
               <header className="dashboard-title-row"><div><span className="eyebrow">PREHĽAD PRÁCE</span><h1>Dobrý deň, {profileName.split(" ")[0]}</h1><p>Tu je prehľad práce vo firme {activeMembership.company.name}.</p></div>{isEmployeeUser && <button className="button button-primary" onClick={() => { setEditingEntry(null); setPendingPhotos([]); setError(""); setShowEntryForm(true); }}><Plus size={16} /> Nový záznam</button>}</header>
               {renderCompanyJoinRequests()}
-              {isEmployeeUser && <section className={`panel attendance-clock attendance-clock-compact ${activeShift ? "attendance-clock-running" : ""}`}>
-                <div className="attendance-clock-copy">
-                  <span className="eyebrow">PRACOVNÁ ZMENA</span>
-                  <h2>{!activeShift ? "Zatiaľ nemáte spustenú zmenu" : activeBreak ? "Práve máte prestávku" : "Pracovná zmena prebieha"}</h2>
-                  {activeShift && <p>Začiatok {timeLabel(activeShift.started_at)} · odpracované {durationLabel(attendanceDuration(
-                    activeShift,
-                    attendanceBreaks.filter((pause) => pause.shift_id === activeShift.id),
-                    attendanceNow,
-                  ))}</p>}
-                  {activeBreak && <p>Prestávka od {timeLabel(activeBreak.started_at)}</p>}
-                </div>
-                {!activeShift
-                  ? <button className="button button-primary" disabled={busy} onClick={() => void attendanceAction("start_attendance")}><Play size={16} /> Začať pracovať</button>
-                  : <div className="attendance-clock-actions">
-                    {activeBreak
-                      ? <button className="button button-outline" disabled={busy} onClick={() => void attendanceAction("end_attendance_break")}><Coffee size={16} /> Ukončiť prestávku</button>
-                      : <>
-                        <button className="button button-outline" disabled={busy} onClick={() => void attendanceAction("start_attendance_break")}><Coffee size={16} /> Začať prestávku</button>
-                        <button className="button button-danger" disabled={busy} onClick={requestEndAttendance}><Square size={15} /> Ukončiť prácu</button>
-                      </>}
-                    <button type="button" className="button button-outline" onClick={() => startEditingAttendanceShift(activeShift)}><Pencil size={14} /> Opraviť čas zmeny</button>
-                  </div>}
-                {activeShift && renderAttendanceShiftEditor(activeShift)}
-              </section>}
+              {(() => {
+                const todayKey = localDateKey(new Date().toISOString());
+                const dashboardOrders = workOrders
+                  .filter((order) => {
+                    if (order.status === "DONE" || (activeMembership?.is_salesperson && order.status === "MEASURED")) return false;
+                    if (!isEmployeeUser) return true;
+                    return order.assignees?.length
+                      ? order.assignees.some((assignment) => assignment.user_id === session?.user.id && !assignment.declined_at)
+                      : order.assignee_id === session?.user.id;
+                  })
+                  .sort((a, b) => a.due_date.localeCompare(b.due_date)
+                    || (a.starts_at ?? "99:99").localeCompare(b.starts_at ?? "99:99"));
+                const nextOrder = dashboardOrders.find((order) => order.due_date >= todayKey) ?? dashboardOrders[0] ?? null;
+                return <div className="dashboard-focus-grid">
+                  {!isEmployeeUser && <section className="panel attendance-clock attendance-clock-compact manager-hours-card">
+                    <div className="attendance-clock-copy">
+                      <span className="eyebrow">ODPRACOVANÝ ČAS</span>
+                      <h2>{hoursLabel(monthHours)} hodín tento mesiac</h2>
+                      <p>Súhrn odpracovaného času za celú firmu.</p>
+                    </div>
+                    <span className="attendance-clock-icon"><Clock3 size={22} /></span>
+                    <div className="dashboard-clock-actions">
+                      <button className="button button-primary" disabled={busy} onClick={() => void attendanceAction("start_attendance")}><Play size={16} /> Začať smenu</button>
+                      <button className="button button-outline" onClick={() => { setEditingEntry(null); setPendingPhotos([]); setError(""); setShowEntryForm(true); }}><Plus size={16} /> Pridať záznam</button>
+                    </div>
+                  </section>}
+                  {isEmployeeUser && <section className={`panel attendance-clock attendance-clock-compact ${activeShift ? "attendance-clock-running" : ""}`}>
+                    <div className="attendance-clock-copy">
+                      <span className="eyebrow">ODPRACOVANÝ ČAS</span>
+                      <h2>{!activeShift ? "Zatiaľ nemáte spustenú zmenu" : activeBreak ? "Práve máte prestávku" : "Pracovná zmena prebieha"}</h2>
+                      {activeShift && <p>Začiatok {timeLabel(activeShift.started_at)} · odpracované {durationLabel(attendanceDuration(
+                        activeShift,
+                        attendanceBreaks.filter((pause) => pause.shift_id === activeShift.id),
+                        attendanceNow,
+                      ))}</p>}
+                      {activeBreak && <p>Prestávka od {timeLabel(activeBreak.started_at)}</p>}
+                    </div>
+                    <span className="attendance-clock-icon"><Clock3 size={22} /></span>
+                    {!activeShift
+                      ? <div className="dashboard-clock-actions">
+                        <button className="button button-primary" disabled={busy} onClick={() => void attendanceAction("start_attendance")}><Play size={16} /> Začať smenu</button>
+                        <button className="button button-outline" onClick={() => { setEditingEntry(null); setPendingPhotos([]); setError(""); setShowEntryForm(true); }}><Plus size={16} /> Pridať záznam</button>
+                      </div>
+                      : <div className="attendance-clock-actions">
+                        {activeBreak
+                          ? <button className="button button-outline" disabled={busy} onClick={() => void attendanceAction("end_attendance_break")}><Coffee size={16} /> Ukončiť prestávku</button>
+                          : <>
+                            <button className="button button-outline" disabled={busy} onClick={() => void attendanceAction("start_attendance_break")}><Coffee size={16} /> Začať prestávku</button>
+                            <button className="button button-danger" disabled={busy} onClick={requestEndAttendance}><Square size={15} /> Ukončiť prácu</button>
+                          </>}
+                        <button type="button" className="button button-outline" onClick={() => startEditingAttendanceShift(activeShift)}><Pencil size={14} /> Opraviť čas zmeny</button>
+                        <button type="button" className="button button-outline" onClick={() => { setEditingEntry(null); setPendingPhotos([]); setError(""); setShowEntryForm(true); }}><Plus size={16} /> Pridať záznam</button>
+                      </div>}
+                    {activeShift && renderAttendanceShiftEditor(activeShift)}
+                  </section>}
+                  <section className="panel upcoming-order-card">
+                    <div className="upcoming-order-heading"><div><span className="eyebrow">NAJBLIŽŠIA ZÁKAZKA</span><h2><CalendarDays size={18} /> Kalendár</h2></div><span className="upcoming-order-icon"><ClipboardList size={18} /></span></div>
+                    {nextOrder
+                      ? <>
+                        <strong className="upcoming-order-title">{nextOrder.title}</strong>
+                        <div className="upcoming-order-meta"><span><CalendarDays size={14} /> {dateLabel(`${nextOrder.due_date}T12:00:00`)}{nextOrder.starts_at ? ` · ${nextOrder.starts_at.slice(0, 5)}` : " · čas treba dohodnúť"}</span><span><MapPin size={14} /> {nextOrder.address}</span></div>
+                        <span className={`status-pill work-order-status work-order-${nextOrder.status.toLowerCase()}`}>{workOrderStatusName(nextOrder.status)}</span>
+                        <button className="button button-outline button-small" onClick={() => { setWorkOrderTab("ALL"); setExpandedWorkOrderId(nextOrder.id); setWorkOrderPopupId(nextOrder.id); setPage("workOrders"); }}><CalendarDays size={14} /> Otvoriť v kalendári</button>
+                      </>
+                      : <div className="upcoming-order-empty"><CalendarDays size={25} /><strong>Kalendár je voľný</strong><p>Momentálne nemáte naplánovanú žiadnu zákazku.</p><button className="button button-outline button-small" onClick={() => setPage("workOrders")}><Plus size={14} /> Pridať zákazku</button></div>}
+                  </section>
+                </div>;
+              })()}
               {isEmployeeUser && (() => {
                 const myOrders = workOrders.filter((order) =>
                   (order.assignees?.length
@@ -6121,23 +6569,6 @@ export function App() {
               </section>}
               {notice && <p className="invite-success" role="status">{notice}</p>}
               {error && <p className="form-error" role="alert">{error}</p>}
-              <section className="records-section">
-                <div className="section-title-row"><div><h2><ClipboardList size={17} /> Pracovné záznamy</h2><p>{isManager ? "Záznamy dostupné členom tejto firmy." : "Vaše pracovné záznamy."}</p></div><span className="count-pill">{visibleEntries.length} záznamov</span></div>
-                {visibleEntries.length === 0 ? <div className="panel empty-state"><span className="soft-icon"><ClipboardList size={19} /></span><strong>Zatiaľ tu nie sú žiadne záznamy</strong><p>Pridajte prvý pracovný záznam pre túto firmu.</p>{isEmployeeUser && <button className="button button-primary button-small" onClick={() => { setEditingEntry(null); setPendingPhotos([]); setError(""); setShowEntryForm(true); }}><Plus size={15} /> Nový záznam</button>}</div> : (
-                  <div className="record-list">{visibleEntries.map((entry) => {
-                    const author = roster.find((member) => member.user_id === entry.user_id);
-                    return <article className="record-card" key={entry.id}>
-                      <div className="record-date"><strong>{new Intl.DateTimeFormat("sk-SK", { day: "2-digit" }).format(new Date(entry.worked_at))}</strong><span>{new Intl.DateTimeFormat("sk-SK", { month: "short" }).format(new Date(entry.worked_at))}</span><small>{new Date(entry.worked_at).getFullYear()}</small></div>
-                      <div className="record-main">
-                        <div className="record-heading"><button className="record-title" onClick={() => setSelectedId(entry.id)}>{entry.work_type}</button><span className={`status-pill status-${entry.status.toLowerCase()}`}>{statusName(entry.status)}</span></div>
-                        <div className="record-meta"><span><MapPin size={12} /> {entry.workplace}</span><span>{author?.full_name || author?.email || "Člen firmy"}</span><span>{dateLabel(entry.worked_at)}</span></div>
-                        {entry.review_note && <small className="review-note">{entry.review_note}</small>}
-                      </div>
-                      <div className="record-end"><strong>{hoursLabel(Number(entry.hours))} h</strong><button className="button button-outline button-small" onClick={() => setSelectedId(entry.id)}>Detail</button></div>
-                    </article>;
-                  })}</div>
-                )}
-              </section>
             </div>
           )}
         </main>

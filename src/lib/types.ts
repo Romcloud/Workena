@@ -10,6 +10,8 @@ export type Membership = {
   role: Role;
   is_employee?: boolean;
   is_salesperson?: boolean;
+  is_sales_lead?: boolean;
+  is_installation_lead?: boolean;
   is_external?: boolean;
   is_minor?: boolean;
   active: boolean;
