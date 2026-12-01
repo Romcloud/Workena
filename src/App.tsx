@@ -51,6 +51,7 @@ import { PrivacyPolicy } from "./PrivacyPolicy";
 import { GOOGLE_SHEETS_APPS_SCRIPT } from "./lib/googleSheetsAppsScript";
 import { getCustomerBulkEmail, getCustomerContacts } from "./lib/customerContacts";
 import { filterCustomers } from "./lib/customerFilters";
+import { snapshotMeasurementFields } from "./lib/measurementFields";
 
 type WorkspaceMembership = Membership & { company: Company };
 type Page = "dashboard" | "attendance" | "workOrders" | "customers" | "trips" | "reports" | "team" | "history" | "profile" | "terms" | "privacy" | "admin";
@@ -272,6 +273,7 @@ async function downloadMeasurementPdf(order: WorkOrder | null, measurement: Work
     import("pdfmake/build/vfs_fonts"),
   ]);
   const name = order?.customer_name || customer?.full_name || order?.title || "Zameranie";
+  const recordedFields = measurement.custom_fields?.fields ?? fields;
   pdfMake.createPdf({
     content: [
       { text: "Záznam zo zamerania", style: "title" },
@@ -279,7 +281,7 @@ async function downloadMeasurementPdf(order: WorkOrder | null, measurement: Work
       { text: `Vytvorené ${new Date(measurement.created_at).toLocaleString("sk-SK")}`, margin: [0, 0, 0, 12] },
       { text: "Technické údaje", style: "heading" },
       ...(measurement.custom_fields?.configured
-        ? fields.filter((field) => field.scope === "measurement").map((field) => ({
+        ? recordedFields.filter((field) => field.scope === "measurement").map((field) => ({
           text: `${field.label}: ${measurementFieldValueLabel(field, measurement.custom_fields?.values?.[field.id])}`,
           margin: [0, 0, 0, 4] as [number, number, number, number],
         }))
@@ -297,7 +299,7 @@ async function downloadMeasurementPdf(order: WorkOrder | null, measurement: Work
         { text: `${index + 1}. ${item.room}`, bold: true, margin: [0, 8, 0, 3] as [number, number, number, number] },
         { text: `Rozmer: ${measurementSpaceSizeLabel(item)}` },
         ...(measurement.custom_fields?.configured
-          ? fields.filter((field) => field.scope === "window").map((field) => ({
+          ? recordedFields.filter((field) => field.scope === "window").map((field) => ({
             text: `${field.label}: ${measurementFieldValueLabel(field, measurement.custom_fields?.windows?.[index]?.[field.id])}`,
           }))
           : [{ text: `Typ vodiacej lišty: ${MEASUREMENT_GUIDE_LABELS[item.guide_type]}` }]),
@@ -316,14 +318,15 @@ function downloadMeasurementReport(
   fields: MeasurementField[] = [],
 ) {
   const reportName = order?.customer_name || customer?.full_name || order?.title || "Zameranie";
+  const recordedFields = measurement.custom_fields?.fields ?? fields;
   const rows = measurement.windows.map((window, index) => `
     <tr>
       <td>${index + 1}. ${escapeHtml(window.room)}</td>
       <td>${escapeHtml(measurementSpaceSizeLabel(window))}</td>
-      <td>${escapeHtml(measurement.custom_fields?.configured
-        ? fields.filter((field) => field.scope === "window")
+      <td>${measurement.custom_fields?.configured
+        ? recordedFields.filter((field) => field.scope === "window")
           .map((field) => `${escapeHtml(field.label)}: ${escapeHtml(measurementFieldValueLabel(field, measurement.custom_fields?.windows?.[index]?.[field.id]))}`).join("<br>") || "—"
-        : MEASUREMENT_GUIDE_LABELS[window.guide_type])}</td>
+        : escapeHtml(MEASUREMENT_GUIDE_LABELS[window.guide_type])}</td>
       <td>${escapeHtml(window.note || "—")}</td>
     </tr>`).join("");
   const html = `<!doctype html>
@@ -336,7 +339,7 @@ function downloadMeasurementReport(
 <h2>Technické údaje</h2>
 <dl>
 ${measurement.custom_fields?.configured
-  ? fields.filter((field) => field.scope === "measurement").map((field) => `<dt>${escapeHtml(field.label)}</dt><dd>${escapeHtml(measurementFieldValueLabel(field, measurement.custom_fields?.values?.[field.id]))}</dd>`).join("")
+  ? recordedFields.filter((field) => field.scope === "measurement").map((field) => `<dt>${escapeHtml(field.label)}</dt><dd>${escapeHtml(measurementFieldValueLabel(field, measurement.custom_fields?.values?.[field.id]))}</dd>`).join("")
   : `<dt>Typ ovládania</dt><dd>${escapeHtml(MEASUREMENT_CONTROL_LABELS[measurement.control_type])}</dd>
 <dt>Farba</dt><dd>${escapeHtml(measurement.color)}</dd>
 <dt>Typ boxu</dt><dd>${escapeHtml(MEASUREMENT_BOX_LABELS[measurement.box_type])}</dd>
@@ -2809,6 +2812,9 @@ export function App() {
           values,
           windows: windowValues,
         };
+        if (customFields.configured) {
+          customFields.fields = snapshotMeasurementFields(measurementFields, customFields, editingMeasurement?.custom_fields?.fields);
+        }
         const windows = measurementWindowIndexes.map((index, row) => {
           const sizeMode: WorkOrderMeasurementWindow["size_mode"] = String(form.get(`window_size_mode_${index}`) ?? "dimensions") === "area"
             ? "area"
@@ -5639,12 +5645,12 @@ export function App() {
                   ? <p className="muted">{order ? "K tejto zákazke ešte nie je uložené žiadne zameranie." : "K tomuto zákazníkovi ešte nie je uložené žiadne zameranie."}</p>
                   : <div className="measurement-record-list">{workOrderMeasurements.map((measurement) => <article className="measurement-record" key={measurement.id}>
                     <div className="measurement-record-heading"><strong>{measurement.custom_fields?.configured
-                      ? measurementFields.filter((field) => field.scope === "measurement" && measurement.custom_fields?.values?.[field.id] !== undefined)
+                      ? (measurement.custom_fields?.fields ?? measurementFields).filter((field) => field.scope === "measurement" && measurement.custom_fields?.values?.[field.id] !== undefined)
                         .map((field) => `${field.label}: ${measurementFieldValueLabel(field, measurement.custom_fields?.values?.[field.id])}`).join(" · ") || "Záznam zo zamerania"
                       : `${MEASUREMENT_CONTROL_LABELS[measurement.control_type]} · ${measurement.color}`}</strong><small>{dateLabel(measurement.created_at)}</small></div>
                     {!measurement.custom_fields?.configured && <p>Typ boxu: {MEASUREMENT_BOX_LABELS[measurement.box_type]} · Typ špalety: {MEASUREMENT_REVEAL_LABELS[measurement.reveal_type]} · Bočnice: {measurement.side_panels ? "Áno" : "Nie"} · Počet ovládačov: {measurementControlsLabel(measurement.controls, measurement.controls_other)}</p>}
                     <ul>{measurement.windows.map((window, index) => <li key={`${measurement.id}-${index}`}><strong>{window.room}</strong> · {measurementSpaceSizeLabel(window)} · {measurement.custom_fields?.configured
-                      ? measurementFields.filter((field) => field.scope === "window" && measurement.custom_fields?.windows?.[index]?.[field.id] !== undefined)
+                      ? (measurement.custom_fields?.fields ?? measurementFields).filter((field) => field.scope === "window" && measurement.custom_fields?.windows?.[index]?.[field.id] !== undefined)
                         .map((field) => `${field.label}: ${measurementFieldValueLabel(field, measurement.custom_fields?.windows?.[index]?.[field.id])}`).join(" · ") || "—"
                       : `Vodiaca lišta ${MEASUREMENT_GUIDE_LABELS[window.guide_type]}`}{window.note ? ` · Poznámka: ${window.note}` : ""}</li>)}</ul>
                     <div className="work-order-actions">

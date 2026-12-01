@@ -21,6 +21,22 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 button { cursor: pointer; }
 button:disabled { opacity: .65; cursor: wait; }
 
+.current-conditions { position: sticky; top: 0; z-index: 7; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 20px; min-height: 48px; padding: 8px 20px; border-bottom: 1px solid #dce8df; color: #355446; background: #f1f8f2; font-size: 12px; }
+.current-conditions-date, .current-conditions-weather, .current-conditions-location { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.current-conditions-date time { color: #1d5f40; font-weight: 700; font-variant-numeric: tabular-nums; }
+.current-conditions-weather { gap: 6px 9px; }
+.current-conditions-location { color: #617567; }
+.current-conditions button { display: inline-flex; align-items: center; padding: 3px 7px; border: 1px solid #c8dfce; border-radius: 6px; color: #28664e; background: #fff; font-size: 11px; }
+.current-conditions a { color: #617567; font-size: 10px; text-decoration: underline; }
+.current-conditions-error { flex-basis: 100%; color: #825127; font-size: 11px; }
+@media (max-width: 720px) {
+  .current-conditions { gap: 5px; padding: 8px 14px; }
+  .current-conditions-date, .current-conditions-weather { width: 100%; }
+}
+@media print {
+  .current-conditions { display: none; }
+}
+
 .brand { display: inline-flex; align-items: center; gap: 9px; font: 800 20px/1 var(--serif); letter-spacing: -1px; color: #243d31; }
 .brand-mark { display: grid; width: 29px; height: 29px; place-items: center; border-radius: 9px; background: var(--green); color: #fff; font: 800 19px/1 var(--serif); letter-spacing: -1px; }
 .button { display: inline-flex; min-height: 42px; align-items: center; justify-content: center; gap: 9px; padding: 0 16px; border: 1px solid transparent; border-radius: 8px; font-weight: 600; transition: background .18s ease, border-color .18s ease, transform .18s ease; }
@@ -1416,6 +1432,13 @@ body {
 
   .main-area {
     margin-left: 232px;
+  }
+}
+
+@media screen {
+  .sidebar { top: var(--current-conditions-height, 0px); }
+  @media (max-width: 720px) {
+    .mobile-top { top: var(--current-conditions-height, 0px); }
   }
 }
 

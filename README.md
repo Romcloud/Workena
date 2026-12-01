@@ -2,6 +2,8 @@
 
 Workena je statická jednostránková aplikácia v Reacte, TypeScripte a Vite. Prihlásenie, PostgreSQL a súkromné fotografické úložisko poskytuje Supabase; po zostavení beží aplikácia na bežnom webhostingu bez Node.js servera a bez lokálnej databázy.
 
+Horný panel zobrazuje miestny dátum a čas zariadenia a počasie zo služby Open-Meteo. Používateľ môže povoliť polohu zariadenia; službe sa odošlú súradnice zaokrúhlené na dve desatinné miesta. Bez povolenej alebo dostupnej polohy sa používa označená náhradná lokalita Spišská Nová Ves. Počasie sa obnovuje každých 15 minút a pri výpadku služby je dostupné opätovné načítanie.
+
 ## Požiadavky
 
 - Node.js 20 alebo novší a npm iba na lokálny vývoj a zostavenie
@@ -106,6 +108,8 @@ Pred nasadením výberu zákazníka pri novej zákazke aplikujte aj všetky nasl
 Pred nasadením funkcie zameraní aplikujte v Supabase SQL Editore migrácie [`20261116000100_work_order_measurements.sql`](./supabase/migrations/20261116000100_work_order_measurements.sql), [`20261116000200_standalone_customer_measurements.sql`](./supabase/migrations/20261116000200_standalone_customer_measurements.sql) a [`20261119000100_company_measurement_fields.sql`](./supabase/migrations/20261119000100_company_measurement_fields.sql), v tomto poradí. Posledná migrácia pridá konfiguráciu parametrov pre každú firmu a existujúce špecializované parametre prednastaví pre **Rolevo s.r.o.** Ostatné firmy začnú bez špecializovaných polí a ich vlastníci si ich môžu nastaviť v okne zamerania. Migráciu smie spustiť iba správca databázy; konfiguráciu Rolevo následne spravuje jej vlastník. Po migrácii nasaďte aktualizovanú Edge Function `send-email` príkazom `supabase functions deploy send-email`; na odosielanie musí byť nakonfigurovaný secret `RESEND_API_KEY`.
 
 V detaile zákazky otvorte **Zamerania** alebo tlačidlom **Nové zameranie** vyberte zákazku či samostatného zákazníka. Každý **Priestor** možno zadať rozmermi šírka/výška alebo priamo plochou v m². Vlastník firmy spravuje parametre v nastaveniach zamerania; možnosti výberových polí pridáva a odstraňuje jednotlivo. Záznam možno uložiť a stiahnuť ako HTML alebo odoslať na e-mail prihláseného účtu. Uložené záznamy možno upraviť a stiahnuť ako HTML alebo PDF; záznamy dokončených zákaziek možno stiahnuť, ale nie upravovať. Samostatné zamerania sú dostupné vlastníkom a obchodníkom podľa oprávnení k zákazníkovi.
+
+E-mail obsahuje zaznamenané parametre a priestory zamerania. Pri nových alebo upravených záznamoch sa spolu s hodnotami uchovajú aj názvy použitých polí a možností, aby zostali v e-maile zachované po zmene nastavení. Staršie záznamy bez týchto názvov používajú dostupnú konfiguráciu; ak pole už neexistuje, zobrazí sa jeho identifikátor a uložená hodnota.
 
 ### Synchronizácia zákaziek s Google Kalendárom
 

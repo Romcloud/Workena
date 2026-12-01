@@ -37,12 +37,14 @@ export function PrivacyPolicy({ onBack }: PrivacyPolicyProps) {
             <li>dochádzku, prestávky, pracovné záznamy, neprítomnosti, zákazky, fotografie, prílohy a záznamy jázd;</li>
             <li>údaje o zákazníkoch, kontaktné údaje, dopyty a približné ceny, ktoré do aplikácie vloží používateľ;</li>
             <li>údaje zo zamerania zákazky vrátane rozmerov okien alebo miestností, technických nastavení a voliteľných kontaktných údajov zákazníka;</li>
+            <li>ak používateľ povolí polohu zariadenia: približné súradnice na zobrazenie aktuálneho počasia;</li>
             <li>ak používateľ zapne prepojenie Google Kalendára: identifikátor Google účtu a OAuth tokeny potrebné na pripojenie; názov, dátum a čas, miesto a opis udalostí primárneho kalendára sa načítajú na zobrazenie vybraného mesiaca, pričom údaje týchto udalostí sa v Workene trvalo neukladajú; pri obojsmernej synchronizácii zákaziek sa spracúvajú aj identifikátory a údaje udalostí prepojených so zákazkami Workena;</li>
             <li>údaje potrebné na vybavenie otázky, žiadosti o licenciu, platobnej požiadavky alebo reklamácie služby;</li>
             <li>pri zapnutom GoPay sandboxe testovacie číslo objednávky, identifikátor platby, zvolený balík, sumu a stav platby.</li>
           </ul>
           <p>Údaje používame na správu účtu a firemného priestoru, poskytovanie funkcií aplikácie, komunikáciu, vybavenie požiadaviek a plnenie právnych povinností. Workena je digitálna služba; fyzické doručovanie tovaru sa cez aplikáciu neuskutočňuje.</p>
           <p>Prepojenie Google Kalendára je voliteľné. Po jeho zapnutí Workena načíta udalosti primárneho kalendára na zobrazenie vybraného mesiaca. Názvy, termíny, miesta a opisy udalostí sa zobrazujú iba pripojenému používateľovi, nemenia sa ani neukladajú do databázy Workena; počas otvorenia kalendára sa môžu dočasne uchovávať v pamäti prehliadača. Obojsmerná synchronizácia sa týka iba udalostí zákaziek spravovaných Workenou: Workena ich môže vytvoriť, aktualizovať a odstrániť v Google Kalendári a preniesť ich zmeny späť. OAuth tokeny sa uchovávajú na serveri Supabase a používa ich serverová funkcia na zobrazenie a synchronizáciu kalendára. Prístup možno odvolať v nastaveniach zabezpečenia Google účtu; po odvolaní sa udalosti prestanú načítavať a synchronizácia už nemôže pokračovať.</p>
+          <p>Počasie poskytuje Open-Meteo. Po povolení polohy prehliadač odošle tejto službe približné súradnice zaokrúhlené na dve desatinné miesta; služba pri spojení dostane aj IP adresu zariadenia. Workena polohu neukladá do databázy. Povolenie polohy možno odvolať v nastaveniach prehliadača; bez neho sa zobrazí počasie pre Spišskú Novú Ves.</p>
           <p>Pri testovacej platbe cez GoPay zadávate platobné údaje priamo v prostredí GoPay. Workena údaje platobnej karty nezískava ani neukladá. Testovací checkout sa používa iba po zapnutí GoPay sandboxu; testovacia platba nevytvorí ostrú objednávku ani neaktivuje platený plán.</p>
           <p>Do pracovných záznamov môžu používatelia vložiť osobné údaje svojich zamestnancov a zákazníkov. V rozsahu týchto firemných údajov určuje účel a prostriedky spracúvania príslušná firma ako prevádzkovateľ; poskytovateľ Workeny ich spracúva podľa pokynov firmy. Firma zodpovedá za poskytnutie informácií dotknutým osobám a za svoj právny základ spracúvania.</p>
         </section>
@@ -59,7 +61,7 @@ export function PrivacyPolicy({ onBack }: PrivacyPolicyProps) {
         </section>
         <section>
           <h2>4. Príjemcovia údajov</h2>
-          <p>Údaje sprístupňujeme iba v rozsahu potrebnom na príslušný účel. Môžu ich spracúvať poskytovatelia technickej prevádzky a hostingu webu, Supabase (autentifikácia, databáza a úložisko), Google (prihlásenie a voliteľná synchronizácia kalendára), Resend (transakčné e-maily), OpenStreetMap Nominatim a OSRM (vyhľadávanie adries a výpočet trás) a GoPay pri zapnutom testovacom platobnom toku. Údaje môžeme poskytnúť účtovníkovi alebo orgánom verejnej moci, ak to vyžaduje zákon. Webová stránka je publikovaná cez GitHub Pages.</p>
+          <p>Údaje sprístupňujeme iba v rozsahu potrebnom na príslušný účel. Môžu ich spracúvať poskytovatelia technickej prevádzky a hostingu webu, Supabase (autentifikácia, databáza a úložisko), Google (prihlásenie a voliteľná synchronizácia kalendára), Resend (transakčné e-maily), Open-Meteo (počasie), OpenStreetMap Nominatim a OSRM (vyhľadávanie adries a výpočet trás) a GoPay pri zapnutom testovacom platobnom toku. Údaje môžeme poskytnúť účtovníkovi alebo orgánom verejnej moci, ak to vyžaduje zákon. Webová stránka je publikovaná cez GitHub Pages.</p>
           <p>Pri vyhľadávaní adresy alebo výpočte trasy sa príslušné adresy odosielajú použitým mapovým službám. Pri GoPay platbe sa platobné údaje zadávajú a spracúvajú v prostredí GoPay podľa jeho vlastných zásad ochrany osobných údajov.</p>
           <p>Ak používateľ odošle záznam zo zamerania na uvedený e-mail, jeho obsah sa spracuje prostredníctvom služby Resend a odošle zadanému príjemcovi.</p>
           <p className="legal-placeholder">[Pred spustením produkčných platieb overiť aktuálne sprostredkovateľské zmluvy, umiestnenie a prenosy údajov, subdodávateľov a podmienky GoPay. Pri spracúvaní údajov zamestnancov a zákazníkov firmy uzavrieť potrebnú zmluvu o spracúvaní osobných údajov.]</p>
@@ -87,7 +89,7 @@ export function PrivacyPolicy({ onBack }: PrivacyPolicyProps) {
           <h2>9. Zmeny a kontakt</h2>
           <p>Aktuálne znenie týchto informácií zverejňujeme na webovej stránke <strong>workena.eu</strong>. Ak sa zmení spôsob spracúvania osobných údajov, tieto informácie aktualizujeme.</p>
           <p>Otázky o ochrane osobných údajov a žiadosti týkajúce sa vašich práv: <a href="mailto:info@rovolt.sk">info@rovolt.sk</a> alebo Roman Chlebovec – ROVOLT, MPČĽ 3053/11, 058 01 Poprad, Slovensko; telefón <a href="tel:+421904826557">0904 826 557</a>.</p>
-          <p><strong>Dátum aktualizácie: 2. novembra 2026</strong></p>
+          <p><strong>Dátum aktualizácie: 1. decembra 2026</strong></p>
         </section>
       </article>
       <footer className="terms-footer">

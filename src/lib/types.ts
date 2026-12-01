@@ -211,6 +211,7 @@ export type MeasurementCustomFields = {
   configured?: boolean;
   values?: Record<string, string | boolean>;
   windows?: Array<Record<string, string | boolean>>;
+  fields?: MeasurementField[];
 };
 
 export type WorkOrderMeasurement = {
