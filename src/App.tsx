@@ -18,6 +18,7 @@ import {
   Home,
   LayoutDashboard,
   LogOut,
+  Mail,
   MapPin,
   MessageCircle,
   Navigation,
@@ -48,6 +49,8 @@ import type { AbsenceRequest, AbsenceStatus, AbsenceType, AdminCompanyRow, Atten
 import { TermsOfService } from "./TermsOfService";
 import { PrivacyPolicy } from "./PrivacyPolicy";
 import { GOOGLE_SHEETS_APPS_SCRIPT } from "./lib/googleSheetsAppsScript";
+import { getCustomerBulkEmail, getCustomerContacts } from "./lib/customerContacts";
+import { filterCustomers } from "./lib/customerFilters";
 
 type WorkspaceMembership = Membership & { company: Company };
 type Page = "dashboard" | "attendance" | "workOrders" | "customers" | "trips" | "reports" | "team" | "history" | "profile" | "terms" | "privacy" | "admin";
@@ -653,6 +656,9 @@ export function App() {
   const [customerSearch, setCustomerSearch] = useState("");
   const [customerOwnerId, setCustomerOwnerId] = useState("ALL");
   const [customerSort, setCustomerSort] = useState<"DEFAULT" | "RESPONSE">("DEFAULT");
+  const [customerStatusFilter, setCustomerStatusFilter] = useState<"ALL" | CustomerStatus>("ALL");
+  const [customerDateFrom, setCustomerDateFrom] = useState("");
+  const [customerDateTo, setCustomerDateTo] = useState("");
   const [customerResponseChartVisible, setCustomerResponseChartVisible] = useState(true);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [showCustomerForm, setShowCustomerForm] = useState(false);
@@ -770,26 +776,26 @@ export function App() {
   const canAssignWorkOrders = canViewCompanyWorkOrders;
   const isExternalEmployee = Boolean(activeMembership?.is_external);
   const attendanceBreakThresholdMs = activeMembership?.is_minor ? 4.5 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000;
-  const canAccessCustomers = isCompanyOwner || isSalesLead || activeMembership?.is_salesperson === true;
+  const canViewAllCustomers = isCompanyOwner || isSalesLead;
+  const canAccessCustomers = canViewAllCustomers || activeMembership?.is_salesperson === true;
+  const canFilterEmployeeCalendar = isCompanyOwner || isSalesLead;
   const canManageAttendance = isManager || isInstallationLead || activeMembership?.role === "ACCOUNTANT";
   const selectedEntry = entries.find((entry) => entry.id === selectedId) ?? null;
   const visibleCustomers = useMemo(() => {
-    const query = customerSearch.trim().toLocaleLowerCase("sk");
-    const filteredCustomers = customers.filter((customer) =>
-      ((isCompanyOwner || isSalesLead) ? customerOwnerId === "ALL" || customer.salesperson_id === customerOwnerId : customer.salesperson_id === session?.user.id)
-      && (!query || [
-        customer.full_name,
-        customer.location,
-        customer.lead_source,
-        customer.product,
-        customer.contact_details,
-      ].some((value) => value.toLocaleLowerCase("sk").includes(query))),
-    );
+    const filteredCustomers = filterCustomers(customers, {
+      canViewAll: canViewAllCustomers,
+      ownerId: customerOwnerId,
+      userId: session?.user.id,
+      status: customerStatusFilter,
+      dateFrom: customerDateFrom,
+      dateTo: customerDateTo,
+      search: customerSearch,
+    });
     if (customerSort !== "RESPONSE") return filteredCustomers;
     const responseOrder: Record<CustomerStatus, number> = { NO_RESPONSE: 0, APPROVED: 1, REJECTED: 2 };
     return filteredCustomers.slice().sort((left, right) => responseOrder[left.status] - responseOrder[right.status]
       || left.full_name.localeCompare(right.full_name, "sk"));
-  }, [customerOwnerId, customerSearch, customerSort, customers, isCompanyOwner, session?.user.id]);
+  }, [canViewAllCustomers, customerDateFrom, customerDateTo, customerOwnerId, customerSearch, customerSort, customerStatusFilter, customers, session?.user.id]);
   const selectedPaymentRequest = paymentRequests.find((request) => request.id === selectedPaymentRequestId) ?? null;
   const profileName =
     session?.user.user_metadata.full_name ??
@@ -1602,7 +1608,7 @@ export function App() {
       return;
     }
     void refreshCustomers().catch((reason: unknown) => setError(errorText(reason)));
-  }, [canAccessCustomers, refreshCustomers]);
+  }, [canAccessCustomers, canViewAllCustomers, refreshCustomers]);
 
   useEffect(() => {
     if (!client || !session || !activeCompanyId || !activeMembership?.active || !activeMembership.is_salesperson) {
@@ -4709,8 +4715,10 @@ export function App() {
   const renderCustomers = () => {
     const salespeople = roster.filter((member) => member.active && member.is_salesperson);
     const canEditCustomers = isCompanyOwner || activeMembership?.is_salesperson === true;
+    const bulkEmail = getCustomerBulkEmail(visibleCustomers);
+    const canSendBulkEmail = customerStatusFilter === "NO_RESPONSE" || customerStatusFilter === "APPROVED";
     const customerOverview = customers.filter((customer) =>
-      isCompanyOwner ? customerOwnerId === "ALL" || customer.salesperson_id === customerOwnerId : customer.salesperson_id === session?.user.id
+      canViewAllCustomers ? customerOwnerId === "ALL" || customer.salesperson_id === customerOwnerId : customer.salesperson_id === session?.user.id
     );
     const customerResponseCounts = {
       approved: customerOverview.filter((customer) => customer.status === "APPROVED").length,
@@ -4739,7 +4747,7 @@ export function App() {
           <div><span className="eyebrow">OBCHODNÁ EVIDENCIA</span><h1>Zákazníci</h1><p>Každý obchodník spravuje svoju databázu zákazníkov.</p></div>
           <div className="customer-export-actions">
             {activeMembership?.is_salesperson && <button className="button button-outline button-small" onClick={() => setShowCustomerSheetsModal(true)}><FileSpreadsheet size={14} /> Google Tabuľky</button>}
-            <button className="button button-primary button-small" onClick={() => { setEditingCustomer(null); setError(""); setNotice(""); setShowCustomerForm(true); }}><Plus size={14} /> Nový zákazník</button>
+            {canEditCustomers && <button className="button button-primary button-small" onClick={() => { setEditingCustomer(null); setError(""); setNotice(""); setShowCustomerForm(true); }}><Plus size={14} /> Nový zákazník</button>}
             <button className="button button-outline button-small" onClick={downloadCustomersCsv}><Download size={14} /> Excel (CSV)</button>
             <button className="button button-outline button-small" onClick={printCustomers}><Printer size={14} /> Exportovať PDF</button>
           </div>
@@ -4779,8 +4787,22 @@ export function App() {
         <section className="panel customer-toolbar">
           <label className="field customer-search"><span>Vyhľadávanie</span><span className="search-input"><Search size={16} /><input type="search" value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="Meno, lokalita, produkt alebo kontakt" /></span></label>
           <label className="field"><span>Usporiadať podľa</span><select value={customerSort} onChange={(event) => setCustomerSort(event.target.value as "DEFAULT" | "RESPONSE")}><option value="DEFAULT">Pôvodné poradie</option><option value="RESPONSE">Odpovede zákazníkov</option></select></label>
-          {isCompanyOwner && <label className="field"><span>Obchodník</span><select value={customerOwnerId} onChange={(event) => setCustomerOwnerId(event.target.value)}><option value="ALL">Všetci obchodníci</option>{salespeople.map((member) => <option key={member.user_id} value={member.user_id}>{member.full_name || member.email}</option>)}</select></label>}
+          <label className="field"><span>Stav odpovede</span><select value={customerStatusFilter} onChange={(event) => setCustomerStatusFilter(event.target.value as "ALL" | CustomerStatus)}><option value="ALL">Všetky stavy</option><option value="NO_RESPONSE">Bez odpovede</option><option value="APPROVED">Schválené</option><option value="REJECTED">Zamietnuté</option></select></label>
+          {canViewAllCustomers && <label className="field"><span>Obchodník</span><select value={customerOwnerId} onChange={(event) => setCustomerOwnerId(event.target.value)}><option value="ALL">Všetci obchodníci</option>{salespeople.map((member) => <option key={member.user_id} value={member.user_id}>{member.full_name || member.email}</option>)}</select></label>}
+          <label className="field"><span>Dátum zákazníka od</span><input type="date" value={customerDateFrom} onChange={(event) => setCustomerDateFrom(event.target.value)} /></label>
+          <label className="field"><span>Dátum zákazníka do</span><input type="date" value={customerDateTo} onChange={(event) => setCustomerDateTo(event.target.value)} /></label>
         </section>
+        {customerDateFrom && customerDateTo && customerDateFrom > customerDateTo && <p className="form-error" role="alert">Dátum od musí byť skorší alebo rovnaký ako dátum do.</p>}
+        <div className="customer-bulk-email">
+          {canSendBulkEmail && bulkEmail.url
+            ? <a className="button button-outline button-small" href={bulkEmail.url} target="_blank" rel="noopener noreferrer"><Mail size={14} /> Hromadný e-mail cez Gmail</a>
+            : <button type="button" className="button button-outline button-small" disabled><Mail size={14} /> Hromadný e-mail cez Gmail</button>}
+          <span>{!canSendBulkEmail
+            ? "Vyberte stav Bez odpovede alebo Schválené."
+            : bulkEmail.count
+              ? `${bulkEmail.count} e-mailových adries v skrytej kópii.${bulkEmail.missing ? ` Zákazníci bez e-mailu: ${bulkEmail.missing}.` : ""}`
+              : "Vo vybraných zákazníkoch nie sú žiadne e-mailové adresy."}</span>
+        </div>
         {activeMembership?.is_salesperson && showCustomerSheetsModal && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget && !googleSheetsBusy) setShowCustomerSheetsModal(false);
         }}>
@@ -4863,14 +4885,20 @@ export function App() {
           {visibleCustomers.length === 0
             ? <div className="panel empty-state"><span className="soft-icon"><Users size={19} /></span><strong>Žiadni zákazníci</strong><p>Pridajte prvý záznam alebo upravte filter vyhľadávania.</p></div>
             : <div className="panel customer-table-wrap"><table className="customer-table">
-              <thead><tr><th>Dátum</th><th>Meno</th><th>Lokalita</th><th>Dopyt</th><th>Produkt</th><th>CP poslaná</th><th>Kontakt</th><th>Približná cena</th><th>Stav</th>{isCompanyOwner && <th>Obchodník</th>}<th>Akcie</th></tr></thead>
+              <thead><tr><th>Dátum</th><th>Meno</th><th>Lokalita</th><th>Dopyt</th><th>Produkt</th><th>CP poslaná</th><th>Kontakt</th><th>Približná cena</th><th>Stav</th>{canViewAllCustomers && <th>Obchodník</th>}<th>Akcie</th></tr></thead>
               <tbody>{visibleCustomers.map((customer) => {
                 const salesperson = roster.find((member) => member.user_id === customer.salesperson_id);
+                const canEditCustomer = isCompanyOwner || (activeMembership?.is_salesperson === true && customer.salesperson_id === session?.user.id);
+                const contacts = getCustomerContacts(customer.contact_details);
                 return <tr key={customer.id}>
-                  <td>{dateLabel(`${customer.customer_date}T12:00:00`)}</td><td><strong>{customer.full_name}</strong></td><td>{customer.location}</td><td>{customer.lead_source}</td><td>{customer.product}</td><td>{customer.quote_sent_date ? dateLabel(`${customer.quote_sent_date}T12:00:00`) : "—"}</td><td>{customer.contact_details}</td><td>{customer.estimated_price === null ? "Bez ceny" : `${hoursLabel(Number(customer.estimated_price))} €`}</td>
-                  <td><select aria-label={`Stav zákazníka ${customer.full_name}`} value={customer.status} disabled={busy || !canEditCustomers} onChange={(event) => void changeCustomerStatus(customer, event.target.value as CustomerStatus)}><option value="APPROVED">Schválená</option><option value="REJECTED">Zamietnutá</option><option value="NO_RESPONSE">Bez odpovede</option></select><small className={`customer-status customer-status-${customer.status.toLowerCase()}`}>{customerStatusName(customer.status)}</small></td>
-                  {isCompanyOwner && <td>{salesperson?.full_name || salesperson?.email || "—"}</td>}
-                  <td>{canEditCustomers && <div className="customer-row-actions"><button className="button button-outline button-small" onClick={() => { setEditingCustomer(customer); setError(""); setNotice(""); setShowCustomerForm(true); }}><Pencil size={13} /> Upraviť</button><button className="button button-danger button-small" disabled={busy} onClick={() => void deleteCustomer(customer)}><Trash2 size={13} /> Vymazať</button></div>}</td>
+                  <td>{dateLabel(`${customer.customer_date}T12:00:00`)}</td><td><strong>{customer.full_name}</strong></td><td>{customer.location}</td><td>{customer.lead_source}</td><td>{customer.product}</td><td>{customer.quote_sent_date ? dateLabel(`${customer.quote_sent_date}T12:00:00`) : "—"}</td>
+                  <td><span>{customer.contact_details}</span>{(contacts.emails.length > 0 || contacts.phones.length > 0) && <div className="customer-contact-actions">
+                    {contacts.emails.map((email) => <a key={email} className="button button-outline button-small" href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(email)}`} target="_blank" rel="noopener noreferrer" aria-label={`Poslať e-mail na ${email} cez Gmail`}><Mail size={13} /> Poslať e-mail{contacts.emails.length > 1 ? ` (${email})` : ""}</a>)}
+                    {contacts.phones.map((phone) => <a key={phone} className="button button-outline button-small" href={`tel:${phone}`} aria-label={`Zavolať na ${phone}`}><Phone size={13} /> Zavolať{contacts.phones.length > 1 ? ` (${phone})` : ""}</a>)}
+                  </div>}</td><td>{customer.estimated_price === null ? "Bez ceny" : `${hoursLabel(Number(customer.estimated_price))} €`}</td>
+                  <td><select aria-label={`Stav zákazníka ${customer.full_name}`} value={customer.status} disabled={busy || !canEditCustomer} onChange={(event) => void changeCustomerStatus(customer, event.target.value as CustomerStatus)}><option value="APPROVED">Schválená</option><option value="REJECTED">Zamietnutá</option><option value="NO_RESPONSE">Bez odpovede</option></select><small className={`customer-status customer-status-${customer.status.toLowerCase()}`}>{customerStatusName(customer.status)}</small></td>
+                  {canViewAllCustomers && <td>{salesperson?.full_name || salesperson?.email || "—"}</td>}
+                  <td>{canEditCustomer && <div className="customer-row-actions"><button className="button button-outline button-small" onClick={() => { setEditingCustomer(customer); setError(""); setNotice(""); setShowCustomerForm(true); }}><Pencil size={13} /> Upraviť</button><button className="button button-danger button-small" disabled={busy} onClick={() => void deleteCustomer(customer)}><Trash2 size={13} /> Vymazať</button></div>}</td>
                 </tr>;
               })}</tbody>
             </table></div>}
@@ -4978,9 +5006,8 @@ export function App() {
       if (request.status !== "APPROVED") return false;
       const member = roster.find((person) => person.user_id === request.user_id);
       if (!member || !(member.role === "EMPLOYEE" || member.is_employee)) return false;
-      return isCompanyOwner
-        ? calendarEmployeeFilter === "ALL" || calendarEmployeeFilter === request.user_id
-        : request.user_id === session?.user.id;
+      return (isCompanyOwner || request.user_id === session?.user.id)
+        && (!canFilterEmployeeCalendar || calendarEmployeeFilter === "ALL" || calendarEmployeeFilter === request.user_id);
     });
     const calendarMonthStart = new Date(`${workOrderMonth}-01T12:00:00`);
     const calendarOffset = (calendarMonthStart.getDay() + 6) % 7;
@@ -5095,7 +5122,7 @@ export function App() {
       {item.order.customer_name && <span className="calendar-order-location"><Users size={11} /> Zákazník: {item.order.customer_name}</span>}
       <span className="calendar-order-location"><MapPin size={11} /> {item.order.address}</span>
       {renderCalendarAssignees(item.order)}
-    </> : <><i className={`calendar-order-kind calendar-order-kind-${item.order.work_type.toLowerCase()}`} />{item.order.time_to_arrange ? "Dohodnúť čas · " : item.order.starts_at ? `${item.order.starts_at.slice(0, 5)} · ` : "Bez času · "}{isCompanyOwner ? `${item.member?.full_name || item.member?.email || "Zamestnanec"} · ` : ""}{item.order.title}</>}</button> : item.kind === "google" ? <button
+    </> : <><i className={`calendar-order-kind calendar-order-kind-${item.order.work_type.toLowerCase()}`} />{item.order.time_to_arrange ? "Dohodnúť čas · " : item.order.starts_at ? `${item.order.starts_at.slice(0, 5)} · ` : "Bez času · "}{canFilterEmployeeCalendar ? `${item.member?.full_name || item.member?.email || "Zamestnanec"} · ` : ""}{item.order.title}</>}</button> : item.kind === "google" ? <button
       className={`calendar-google-event ${calendarDisplayMode === "DETAIL" ? "calendar-google-event-detail" : ""}`}
       key={`google-${day}-${item.event.id}`}
       title={`${googleCalendarEventTime(item.event)} · ${item.event.summary || "Udalosť Google Kalendára"}`}
@@ -5242,7 +5269,7 @@ export function App() {
           {calendarVisible && googleCalendarConnected && <div className="calendar-legend">
             <span className="calendar-legend-item"><i className="calendar-google-event-swatch" />Osobné udalosti z Google Kalendára</span>
           </div>}
-          {calendarVisible && isCompanyOwner && calendarEmployees.length > 0 && <div className="calendar-legend" aria-label="Farby zákaziek podľa zamestnanca">
+          {calendarVisible && canFilterEmployeeCalendar && calendarEmployees.length > 0 && <div className="calendar-legend" aria-label="Farby zákaziek podľa zamestnanca">
             <label className="calendar-employee-filter"><span>Zamestnanec</span><select value={calendarEmployeeFilter} onChange={(event) => setCalendarEmployeeFilter(event.target.value)}>
               <option value="ALL">Všetci zamestnanci</option>
               {calendarEmployees.map(({ userId, member }) => <option key={userId} value={userId}>{member?.full_name || member?.email}</option>)}
@@ -5290,7 +5317,7 @@ export function App() {
                   {calendarDisplayMode === "DETAIL" && item.order.customer_name && <small>Zákazník: {item.order.customer_name}</small>}
                   {calendarDisplayMode === "DETAIL" && <small className="calendar-agenda-location"><MapPin size={12} /> {item.order.address}</small>}
                   {calendarDisplayMode === "DETAIL" ? <small>{calendarAssignees(item.order).map((member) => member.full_name || member.email).join(", ") || "Bez priradeného zamestnanca"}</small>
-                    : isCompanyOwner && <small>{item.member?.full_name || item.member?.email || "Zamestnanec"}</small>}
+                    : canFilterEmployeeCalendar && <small>{item.member?.full_name || item.member?.email || "Zamestnanec"}</small>}
                 </button> : item.kind === "google" ? <button
                   className="calendar-agenda-item calendar-agenda-google"
                   key={`agenda-google-${day}-${item.event.id}`}
@@ -6675,7 +6702,7 @@ export function App() {
       </section>}
       {canAccessCustomers && <section className="print-report customers-print-report">
         <header className="print-report-header"><span className="brand"><span className="brand-mark">w</span> workena</span><span>Databáza zákazníkov</span></header>
-        <h1>Zákazníci{isCompanyOwner && customerOwnerId !== "ALL" ? ` — ${roster.find((member) => member.user_id === customerOwnerId)?.full_name || ""}` : ""}</h1>
+        <h1>Zákazníci{canViewAllCustomers && customerOwnerId !== "ALL" ? ` — ${roster.find((member) => member.user_id === customerOwnerId)?.full_name || ""}` : ""}</h1>
         <p className="print-report-company">{activeMembership?.company.name} · Vygenerované {dateLabel(new Date().toISOString())}</p>
         <table><thead><tr><th>Dátum</th><th>Meno</th><th>Lokalita</th><th>Dopyt</th><th>Produkt</th><th>CP poslaná</th><th>Kontakt</th><th>Približná cena</th><th>Stav</th></tr></thead>
           <tbody>{visibleCustomers.map((customer) => <tr key={customer.id}>
