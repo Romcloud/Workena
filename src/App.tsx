@@ -4499,7 +4499,7 @@ export function App() {
         <form className="form-stack" onSubmit={(event) => void saveEntry(event)}>
           <div className="form-grid">
             <label className="field"><span>Dátum a čas práce</span><input type="datetime-local" name="worked_at" defaultValue={dateTimeLocal(editingEntry?.worked_at)} required /></label>
-            <label className="field"><span>Odpracované hodiny</span><input type="number" name="hours" min="0.25" max="24" step="0.25" defaultValue={editingEntry?.hours ?? ""} placeholder="napr. 7,5" required /></label>
+            <label className="field"><span>Odpracované hodiny</span><input type="number" inputMode="decimal" name="hours" min="0.25" max="24" step="0.25" defaultValue={editingEntry?.hours ?? ""} placeholder="napr. 7,5" required /></label>
             <label className="field"><span>Druh práce</span><input name="work_type" minLength={2} maxLength={120} defaultValue={editingEntry?.work_type ?? ""} placeholder="napr. Montáž, servis…" required /></label>
             <label className="field"><span>Miesto / pracovisko</span><input name="workplace" minLength={2} maxLength={120} defaultValue={editingEntry?.workplace ?? ""} placeholder="napr. Bratislava — Ružinov" required /></label>
           </div>
@@ -4874,7 +4874,7 @@ export function App() {
               <label className="field"><span>Produkt</span><input name="product" defaultValue={editingCustomer?.product ?? ""} maxLength={200} required /></label>
               <label className="field"><span>CP poslaná dňa <small>voliteľné</small></span><input type="date" name="quote_sent_date" defaultValue={editingCustomer?.quote_sent_date ?? ""} /></label>
               <label className="field"><span>Kontaktné údaje</span><input name="contact_details" defaultValue={editingCustomer?.contact_details ?? ""} maxLength={400} placeholder="Telefón, e-mail…" required /></label>
-              <label className="field"><span>Približná cena (€) <small>voliteľné</small></span><input type="number" name="estimated_price" min="0" step="0.01" defaultValue={editingCustomer?.estimated_price ?? ""} /></label>
+              <label className="field"><span>Približná cena (€) <small>voliteľné</small></span><input type="number" inputMode="decimal" name="estimated_price" min="0" step="0.01" defaultValue={editingCustomer?.estimated_price ?? ""} /></label>
               <label className="field"><span>Stav</span><select name="status" defaultValue={editingCustomer?.status ?? "NO_RESPONSE"}><option value="APPROVED">Schválená</option><option value="REJECTED">Zamietnutá</option><option value="NO_RESPONSE">Bez odpovede</option></select></label>
               {isCompanyOwner && <label className="field"><span>Obchodník</span><select name="salesperson_id" defaultValue={editingCustomer?.salesperson_id ?? (activeMembership?.is_salesperson ? session?.user.id : salespeople[0]?.user_id)} required>{salespeople.map((member) => <option key={member.user_id} value={member.user_id}>{member.full_name || member.email}</option>)}</select></label>}
             </div>
@@ -5680,7 +5680,7 @@ export function App() {
                             ? <><option value="true">Áno</option><option value="false">Nie</option></>
                             : (field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
-                        : <input name={`measurement_field_${field.id}`} type={field.type} maxLength={field.type === "text" ? 1000 : undefined} defaultValue={measurementDraft?.values[`measurement_field_${field.id}`] ?? String(value ?? "")} required={field.required} />}
+                        : <input name={`measurement_field_${field.id}`} type={field.type} inputMode={field.type === "number" ? "decimal" : undefined} maxLength={field.type === "text" ? 1000 : undefined} defaultValue={measurementDraft?.values[`measurement_field_${field.id}`] ?? String(value ?? "")} required={field.required} />}
                     </label>;
                   })}
                 </div>
@@ -5705,10 +5705,10 @@ export function App() {
                         <option value="area">Plocha v m²</option>
                       </select></label>
                       {(measurementSpaceModes[index] ?? editingMeasurement?.windows[index]?.size_mode ?? "dimensions") === "area"
-                        ? <label className="field"><span>Plocha (m²)</span><input type="number" name={`window_area_${index}`} min="0.01" max="999999" step="0.01" defaultValue={measurementDraft?.values[`window_area_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? editingMeasurement.windows[index].area ?? "" : "")} required /></label>
+                        ? <label className="field"><span>Plocha (m²)</span><input type="number" inputMode="decimal" name={`window_area_${index}`} min="0.01" max="999999" step="0.01" defaultValue={measurementDraft?.values[`window_area_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? editingMeasurement.windows[index].area ?? "" : "")} required /></label>
                         : <>
-                          <label className="field"><span>Šírka (mm)</span><input type="number" name={`window_width_${index}`} min="1" max="99999" step="1" defaultValue={measurementDraft?.values[`window_width_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.width ?? "")} required /></label>
-                          <label className="field"><span>Výška (mm)</span><input type="number" name={`window_height_${index}`} min="1" max="99999" step="1" defaultValue={measurementDraft?.values[`window_height_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.height ?? "")} required /></label>
+                          <label className="field"><span>Šírka (mm)</span><input type="number" inputMode="numeric" name={`window_width_${index}`} min="1" max="99999" step="1" defaultValue={measurementDraft?.values[`window_width_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.width ?? "")} required /></label>
+                          <label className="field"><span>Výška (mm)</span><input type="number" inputMode="numeric" name={`window_height_${index}`} min="1" max="99999" step="1" defaultValue={measurementDraft?.values[`window_height_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.height ?? "")} required /></label>
                         </>}
                       {measurementFields.filter((field) => field.active && field.scope === "window").map((field) => {
                         const value = editingCustomFields?.windows?.[index]?.[field.id]
@@ -5721,7 +5721,7 @@ export function App() {
                                 ? <><option value="true">Áno</option><option value="false">Nie</option></>
                                 : (field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                             </select>
-                            : <input name={`window_field_${field.id}_${index}`} type={field.type} maxLength={field.type === "text" ? 1000 : undefined} defaultValue={measurementDraft?.values[`window_field_${field.id}_${index}`] ?? String(value ?? "")} required={field.required} />}
+                            : <input name={`window_field_${field.id}_${index}`} type={field.type} inputMode={field.type === "number" ? "decimal" : undefined} maxLength={field.type === "text" ? 1000 : undefined} defaultValue={measurementDraft?.values[`window_field_${field.id}_${index}`] ?? String(value ?? "")} required={field.required} />}
                         </label>;
                       })}
                       <label className="field measurement-window-note"><span>Poznámka <small>voliteľná</small></span><input name={`window_note_${index}`} maxLength={1000} defaultValue={measurementDraft?.values[`window_note_${index}`] ?? editingMeasurement?.windows[index]?.note ?? ""} /></label>
@@ -5894,7 +5894,7 @@ export function App() {
             {tripMapDistance !== null && <span>Jednosmerne podľa mapy: {hoursLabel(tripMapDistance)} km</span>}
           </div>
           <div className="form-grid">
-            <label className="field"><span>Celková vzdialenosť v km</span><input type="number" min="0.01" max="2000" step="0.01" value={tripDistance} onChange={(event) => {
+            <label className="field"><span>Celková vzdialenosť v km</span><input type="number" inputMode="decimal" min="0.01" max="2000" step="0.01" value={tripDistance} onChange={(event) => {
               setTripDistance(event.target.value);
               setTripDistanceSource(tripMapDistance === null ? "MANUAL" : "MAP_EDITED");
             }} placeholder="Vypočítajte alebo zadajte ručne" required /></label>
