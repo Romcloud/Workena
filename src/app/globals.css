@@ -800,6 +800,7 @@ button:disabled { opacity: .65; cursor: wait; }
 }
 @media (max-width: 720px) {
   .landing { width: min(100% - 36px, 520px); }
+  .customer-table-scroll-hint { display: none; }
   .calendar-heading-actions { width: 100%; justify-content: space-between; }
   .calendar-heading-actions > .button { min-height: 38px; padding: 0 10px; font-size: 10px; }
   .calendar-section-title { align-items: flex-start; flex-direction: column; }
@@ -1627,7 +1628,6 @@ body {
   .customer-search { grid-column: span 2; }
   .customer-bulk-email { padding: 12px 15px; border: 1px solid #dcebe0; border-radius: 12px; background: #f7fbf7; color: #4c6452; }
   .customer-table, .report-table { font-size: 12px; }
-  .customer-table-scroll-hint { display: none; }
   .customer-table th, .report-table th { color: #536a59; background: #f4f8f4; font-size: 11px; }
   .customer-table th, .customer-table td { padding: 13px 12px; }
   .customer-table tbody tr:hover, .report-table tbody tr:hover { background: #f8fbf8; }
