@@ -811,6 +811,7 @@ export function App() {
   const isEmployeeUser = activeMembership?.role === "EMPLOYEE" || activeMembership?.is_employee === true;
   const isSalesLead = Boolean(activeMembership?.is_sales_lead);
   const canAccessTeam = isManager || isSalesLead;
+  const canManageMeasurementTypes = isCompanyOwner || isSalesLead;
   const isInstallationLead = Boolean(activeMembership?.is_installation_lead);
   const canViewCompanyWorkOrders = isManager || isSalesLead || isInstallationLead;
   const canAssignWorkOrders = canViewCompanyWorkOrders;
@@ -2575,7 +2576,22 @@ export function App() {
 
   const createTeamAnnouncement = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!client || !activeCompanyId || !session?.user.id || !canAccessTeam) return;
+    if (!client) {
+      setError("Aplikácia nie je pripojená k Supabase.");
+      return;
+    }
+    if (!activeCompanyId) {
+      setError("Vyberte firmu, do ktorej chcete oznam pridať.");
+      return;
+    }
+    if (!session?.user.id) {
+      setError("Pred pridaním oznamu sa prihláste.");
+      return;
+    }
+    if (!canAccessTeam) {
+      setError("Oznamy môže pridávať vlastník, vedúci alebo vedúci predaja.");
+      return;
+    }
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const title = String(form.get("title") ?? "").trim();
@@ -3217,7 +3233,10 @@ export function App() {
   };
 
   const saveMeasurementTypeSettings = async () => {
-    if (!client || !activeCompanyId || !isCompanyOwner) return;
+    if (!client || !activeCompanyId || !canManageMeasurementTypes) {
+      setError("Typy zamerania môže spravovať vlastník alebo vedúci predaja.");
+      return;
+    }
     const name = draftMeasurementTypeName.trim();
     const activeIds = draftMeasurementFields.map((field) => field.id);
     if (!name || name.length > 120) {
@@ -3286,7 +3305,10 @@ export function App() {
   };
 
   const saveMeasurementFieldSettings = async () => {
-    if (!client || !activeCompanyId || !isCompanyOwner || !selectedMeasurementTypeId) return;
+    if (!client || !activeCompanyId || !canManageMeasurementTypes || !selectedMeasurementTypeId) {
+      setError("Vyberte typ zamerania, ktorý chcete upraviť.");
+      return;
+    }
     const activeIds = draftMeasurementFields.map((field) => field.id);
     if (new Set(activeIds).size !== activeIds.length
       || draftMeasurementFields.some((field) => !field.label.trim()
@@ -5636,7 +5658,7 @@ export function App() {
                   {measurementTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
                 </select>
               </label>
-              {isCompanyOwner && <div className="measurement-type-tools">
+              {canManageMeasurementTypes && <div className="measurement-type-tools">
                 <button type="button" className="button button-outline button-small" disabled={measurementSettingsBusy} onClick={() => {
                   if (!showMeasurementTypeSettings) editMeasurementTypeDraft(selectedMeasurementType?.id ?? "");
                   setShowMeasurementTypeSettings((current) => !current);
@@ -6191,14 +6213,14 @@ export function App() {
               <div><span className="eyebrow">{order ? "ZÁKAZKA · ZAMERANIA" : "ZÁKAZNÍK · ZAMERANIA"}</span><h2 id="measurement-title">{measurementCustomer?.full_name || order?.customer_name || order?.title || "Zameranie"}</h2><p>{order ? (measurementCustomer?.full_name ? order.title : order.address) : "Samostatné zameranie zákazníka"}</p><small className="measurement-type-badge">Typ: {editingMeasurement?.custom_fields?.type_name ?? measurementTypeForForm?.name ?? "Základné zameranie"}</small></div>
               <button type="button" className="logout-button" aria-label="Zavrieť zamerania" disabled={busy} onClick={closeMeasurementModal}><X size={18} /></button>
             </div>
-            {isCompanyOwner && <div className="measurement-settings-toggle">
+            {canManageMeasurementTypes && <div className="measurement-settings-toggle">
               <button type="button" className="button button-outline button-small" disabled={measurementLoading || measurementSettingsBusy} onClick={() => {
                 setDraftMeasurementFields(measurementFields.map((field) => ({ ...field, options: field.options?.map((option) => ({ ...option })) })));
                 setShowMeasurementSettings((current) => !current);
                 setError("");
               }}><Settings size={14} /> {showMeasurementSettings ? "Skryť nastavenia" : "Nastavenia parametrov"}</button>
             </div>}
-            {showMeasurementSettings && isCompanyOwner && renderMeasurementFieldEditor(
+            {showMeasurementSettings && canManageMeasurementTypes && renderMeasurementFieldEditor(
               `Parametre typu ${selectedMeasurementType?.name ?? "zamerania"}`,
               false,
               () => setShowMeasurementSettings(false),
@@ -6822,10 +6844,10 @@ export function App() {
         {canAccessTeam && <section className="panel team-announcements-panel">
           <div className="panel-heading"><div><h2><Megaphone size={17} /> Oznamy tímu</h2><p>Oznamy sa zobrazia všetkým členom v časti Čo je nové.</p></div><span className="count-pill">{teamAnnouncements.length} oznamov</span></div>
           <form className="team-announcement-form" onSubmit={(event) => void createTeamAnnouncement(event)}>
-            <label className="field"><span>Názov oznamu</span><input name="title" maxLength={160} placeholder="napr. Zmena pracovného času" required /></label>
-            <label className="field"><span>Informácia pre tím</span><textarea name="body" rows={3} maxLength={4000} placeholder="Napíšte oznam alebo dôležitú informáciu…" required /></label>
+            <label className="field"><span>Názov oznamu</span><input name="title" maxLength={160} placeholder="napr. Zmena pracovného času" /></label>
+            <label className="field"><span>Informácia pre tím</span><textarea name="body" rows={3} maxLength={4000} placeholder="Napíšte oznam alebo dôležitú informáciu…" /></label>
             {error && <p className="form-error" role="alert">{error}</p>}
-            <div className="form-actions"><button className="button button-primary" disabled={busy}>{busy ? "Zverejňujem…" : "Zverejniť oznam"}</button></div>
+            <div className="form-actions"><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Zverejňujem…" : "Zverejniť oznam"}</button></div>
           </form>
           {teamAnnouncements.length > 0 && <div className="team-announcement-list">{teamAnnouncements.map((announcement) => <article className="team-announcement" key={announcement.id}>
             <div className="team-announcement-heading"><strong>{announcement.title}</strong><small>{dateLabel(announcement.created_at)}</small></div>
