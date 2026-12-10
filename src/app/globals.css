@@ -604,7 +604,7 @@ button:disabled { opacity: .65; cursor: wait; }
 .measurement-type-contact-options { display: flex; flex-wrap: wrap; gap: 13px 20px; }
 .measurement-type-badge { display: inline-block; margin-top: 5px; color: #54705a; font-size: 10px; }
 .measurement-settings { display: grid; gap: 13px; margin-bottom: 18px; padding: 17px; }
-.measurement-setting-row { display: grid; grid-template-columns: minmax(150px, 1.4fr) repeat(2, minmax(120px, .8fr)) auto auto; align-items: end; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.measurement-setting-row { display: grid; grid-template-columns: minmax(150px, 1.4fr) repeat(2, minmax(120px, .8fr)) auto auto auto; align-items: end; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
 .measurement-setting-options { display: grid; grid-column: 1 / -1; gap: 9px; }
 .measurement-setting-options-title { color: var(--muted); font-size: 11px; font-weight: 700; }
 .measurement-setting-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }

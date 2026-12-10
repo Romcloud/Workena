@@ -3452,7 +3452,7 @@ export function App() {
 
   const renderMeasurementFieldEditor = (title: string, saveType: boolean, onCancel: () => void) => (
     <section className="measurement-settings panel">
-      <div className="section-title-row"><div><h3>{title}</h3><p>Vypnuté polia zostanú v starších záznamoch daného typu.</p></div></div>
+      <div className="section-title-row"><div><h3>{title}</h3><p>Neaktívne polia zostanú v starších záznamoch. Odstránenie z konfigurácie nezmaže ich uložené hodnoty.</p></div></div>
       {draftMeasurementFields.map((field, index) => {
         const updateField = (patch: Partial<MeasurementField>) => setDraftMeasurementFields((current) => current.map((item, row) => row === index ? { ...item, ...patch } : item));
         return <div className="measurement-setting-row" key={field.id}>
@@ -3468,6 +3468,7 @@ export function App() {
           </select></label>
           <label className="permission-toggle"><input type="checkbox" checked={field.required} onChange={(event) => updateField({ required: event.target.checked })} /> Povinné</label>
           <label className="permission-toggle"><input type="checkbox" checked={field.active} onChange={(event) => updateField({ active: event.target.checked })} /> Zobrazovať</label>
+          <button type="button" className="button button-quiet button-small" disabled={measurementSettingsBusy} aria-label={`Odstrániť parameter ${field.label || index + 1}`} onClick={() => setDraftMeasurementFields((current) => current.filter((_, row) => row !== index))}>Odstrániť pole</button>
           {field.type === "select" && <div className="measurement-setting-options">
             <span className="measurement-setting-options-title">Možnosti výberu</span>
             {(field.options ?? []).map((option, optionIndex) => <div className="measurement-setting-option" key={`${field.id}-${optionIndex}`}>
