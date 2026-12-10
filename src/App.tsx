@@ -5192,6 +5192,11 @@ export function App() {
             <button className="button button-primary" onClick={() => setShowWorkOrderForm(true)}><Plus size={16} /> Nová zákazka</button>
           </div>
         </header>
+        <nav className="work-order-tabs" aria-label="Podkarty zákaziek">
+          {categories.map((category) => <button key={category.id} type="button" className={`work-order-tab ${workOrderTab === category.id ? "active" : ""}`} onClick={() => setWorkOrderTab(category.id)}>
+            <span>{category.label}</span><b>{category.count}</b>
+          </button>)}
+        </nav>
         {showMeasurementPicker && <div className="modal-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setShowMeasurementPicker(false);
         }}>
@@ -5434,11 +5439,6 @@ export function App() {
             </div>}
           </section>}
         </section>
-        <nav className="work-order-tabs" aria-label="Podkarty zákaziek">
-          {categories.map((category) => <button key={category.id} type="button" className={`work-order-tab ${workOrderTab === category.id ? "active" : ""}`} onClick={() => setWorkOrderTab(category.id)}>
-            <span>{category.label}</span><b>{category.count}</b>
-          </button>)}
-        </nav>
         {workOrderPopupId && <div className="modal-backdrop work-order-modal-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget) {
             setWorkOrderPopupId(null);
