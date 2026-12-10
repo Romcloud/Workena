@@ -4896,6 +4896,9 @@ export function App() {
                 const salesperson = roster.find((member) => member.user_id === customer.salesperson_id);
                 const canEditCustomer = isCompanyOwner || (activeMembership?.is_salesperson === true && customer.salesperson_id === session?.user.id);
                 const contacts = getCustomerContacts(customer.contact_details);
+                const linkedOrders = workOrders.filter((order) => order.customer_id === customer.id);
+                const measuredOrder = linkedOrders.find((order) => workOrderMeasurementIds.includes(order.id));
+                const hasCustomerMeasurement = measurementCustomerIds.includes(customer.id);
                 return <tr key={customer.id}>
                   <td>{dateLabel(`${customer.customer_date}T12:00:00`)}</td><td><strong>{customer.full_name}</strong></td><td>{customer.location}</td><td>{customer.lead_source}</td><td>{customer.product}</td><td>{customer.quote_sent_date ? dateLabel(`${customer.quote_sent_date}T12:00:00`) : "—"}</td>
                   <td><span>{customer.contact_details}</span>{(contacts.emails.length > 0 || contacts.phones.length > 0) && <div className="customer-contact-actions">
@@ -4904,7 +4907,38 @@ export function App() {
                   </div>}</td><td>{customer.estimated_price === null ? "Bez ceny" : `${hoursLabel(Number(customer.estimated_price))} €`}</td>
                   <td><select aria-label={`Stav zákazníka ${customer.full_name}`} value={customer.status} disabled={busy || !canEditCustomer} onChange={(event) => void changeCustomerStatus(customer, event.target.value as CustomerStatus)}><option value="APPROVED">Schválená</option><option value="REJECTED">Zamietnutá</option><option value="NO_RESPONSE">Bez odpovede</option></select><small className={`customer-status customer-status-${customer.status.toLowerCase()}`}>{customerStatusName(customer.status)}</small></td>
                   {canViewAllCustomers && <td>{salesperson?.full_name || salesperson?.email || "—"}</td>}
-                  <td>{canEditCustomer && <div className="customer-row-actions"><button className="button button-outline button-small" onClick={() => { setEditingCustomer(customer); setError(""); setNotice(""); setShowCustomerForm(true); }}><Pencil size={13} /> Upraviť</button><button className="button button-danger button-small" disabled={busy} onClick={() => void deleteCustomer(customer)}><Trash2 size={13} /> Vymazať</button></div>}</td>
+                  <td><div className="customer-row-actions">
+                    {linkedOrders.map((order) => <button
+                      key={`order-${order.id}`}
+                      type="button"
+                      className="button button-outline button-small"
+                      onClick={() => {
+                        setWorkOrderTab("ALL");
+                        setExpandedWorkOrderId(order.id);
+                        setWorkOrderPopupId(order.id);
+                        setPage("workOrders");
+                        setError("");
+                        setNotice("");
+                      }}
+                    ><ClipboardList size={13} /> Zákazka: {order.title}</button>)}
+                    {(measuredOrder || hasCustomerMeasurement) && <button
+                      type="button"
+                      className="button button-outline button-small"
+                      onClick={() => {
+                        setError("");
+                        setNotice("");
+                        setMeasurementSavedRecordId(null);
+                        setEditingMeasurement(null);
+                        setMeasurementWindowIndexes([0]);
+                        setMeasurementSpaceModes({ 0: "dimensions" });
+                        setSelectedMeasurementOrderId(measuredOrder?.id ?? null);
+                        setSelectedMeasurementCustomerId(measuredOrder ? null : customer.id);
+                        setWorkOrderTab("MEASUREMENTS");
+                        setPage("workOrders");
+                      }}
+                    ><Ruler size={13} /> Zameranie</button>}
+                    {canEditCustomer && <><button className="button button-outline button-small" onClick={() => { setEditingCustomer(customer); setError(""); setNotice(""); setShowCustomerForm(true); }}><Pencil size={13} /> Upraviť</button><button className="button button-danger button-small" disabled={busy} onClick={() => void deleteCustomer(customer)}><Trash2 size={13} /> Vymazať</button></>}
+                  </div></td>
                 </tr>;
               })}</tbody>
             </table></div>}
@@ -5155,11 +5189,6 @@ export function App() {
         <header className="dashboard-title-row">
           <div><span className="eyebrow">PRÁCA V TERÉNE</span><h1>Zákazky</h1><p>Priraďovanie, termíny a priebeh práce na jednotlivých zákazkách.</p></div>
           <div className="calendar-heading-actions">
-            <button className="button button-secondary" onClick={() => {
-              setMeasurementPickerMode("ORDER");
-              setMeasurementPickerTargetId("");
-              setShowMeasurementPicker(true);
-            }}><Ruler size={16} /> Nové zameranie</button>
             <button className="button button-primary" onClick={() => setShowWorkOrderForm(true)}><Plus size={16} /> Nová zákazka</button>
           </div>
         </header>
@@ -5236,16 +5265,48 @@ export function App() {
           </section>
         </div>}
         <section className="records-section">
-          {workOrderTab === "MEASUREMENTS" && measurementCustomers.length > 0 && <div className="panel">
-            <h2>Samostatné zamerania zákazníkov</h2>
-            {measurementCustomers.map((customer) => <button key={customer.id} type="button" className="button button-outline button-small" onClick={() => {
-              setSelectedMeasurementOrderId(null);
-              setSelectedMeasurementCustomerId(customer.id);
-              setEditingMeasurement(null);
-              setMeasurementSavedRecordId(null);
-              setMeasurementWindowIndexes([0]);
-              setError("");
-            }}>{customer.full_name}</button>)}
+          {workOrderTab === "MEASUREMENTS" && <div className="panel measurement-focus-card">
+            <div className="measurement-focus-heading">
+              <div><span className="eyebrow">PANEL ZAMERANIA</span><h2>Zamerania</h2><p>Vytvorte nové zameranie alebo otvorte uložené záznamy k zákazkám a zákazníkom.</p></div>
+              <button type="button" className="button button-primary" onClick={() => {
+                setMeasurementPickerMode("ORDER");
+                setMeasurementPickerTargetId("");
+                setShowMeasurementPicker(true);
+              }}><Ruler size={16} /> Nové zameranie</button>
+            </div>
+            {filteredWorkOrders.length > 0 && <div className="measurement-focus-list">
+              <strong>Zákazky so zameraním</strong>
+              <div className="measurement-focus-items">
+                {filteredWorkOrders.map((workOrder) => <button
+                  key={workOrder.id}
+                  type="button"
+                  className="button button-outline button-small"
+                  onClick={() => {
+                    setError("");
+                    setNotice("");
+                    setMeasurementSavedRecordId(null);
+                    setEditingMeasurement(null);
+                    setMeasurementWindowIndexes([0]);
+                    setMeasurementSpaceModes({ 0: "dimensions" });
+                    setSelectedMeasurementOrderId(workOrder.id);
+                    setSelectedMeasurementCustomerId(null);
+                  }}
+                ><ClipboardList size={14} /> {workOrder.title}</button>)}
+              </div>
+            </div>}
+            {measurementCustomers.length > 0 && <div className="measurement-focus-list">
+              <strong>Samostatné zamerania zákazníkov</strong>
+              <div className="measurement-focus-items">
+                {measurementCustomers.map((customer) => <button key={customer.id} type="button" className="button button-outline button-small" onClick={() => {
+                  setSelectedMeasurementOrderId(null);
+                  setSelectedMeasurementCustomerId(customer.id);
+                  setEditingMeasurement(null);
+                  setMeasurementSavedRecordId(null);
+                  setMeasurementWindowIndexes([0]);
+                  setError("");
+                }}>{customer.full_name}</button>)}
+              </div>
+            </div>}
           </div>}
           <div className="section-title-row">
             <div><h2><CalendarDays size={17} /> Kalendár zákaziek</h2><p>Aktívne zákazky a schválené neprítomnosti. V mobile sa zobrazujú nadchádzajúce aj nevybavené zákazky po termíne.</p></div>
@@ -5469,18 +5530,6 @@ export function App() {
                     <a className="button button-outline button-small" href={`sms:${workOrder.contact_phone}`}><MessageCircle size={14} /> SMS</a>
                     <a className="button button-outline button-small" href={`https://wa.me/${phoneDigits}`} target="_blank" rel="noreferrer"><MessageCircle size={14} /> WhatsApp</a>
                   </>}
-                  {(canUpdate || isManager) && <button className="button button-outline button-small" onClick={() => {
-                    setError("");
-                    setNotice("");
-                    setMeasurementSavedRecordId(null);
-                    setEditingMeasurement(null);
-                    setMeasurementWindowIndexes([0]);
-                    setMeasurementSpaceModes({ 0: "dimensions" });
-                    setSelectedMeasurementOrderId(workOrder.id);
-                    setSelectedMeasurementCustomerId(null);
-                    setWorkOrderPopupId(null);
-                    setExpandedWorkOrderId(null);
-                  }}><ClipboardList size={14} /> Zamerania ({workOrderMeasurementIds.includes(workOrder.id) ? "uložené" : "0"})</button>}
                   {canManageOrder && <button className="button button-outline button-small" onClick={() => setEditingOrderId((current) => current === workOrder.id ? null : workOrder.id)}><Pencil size={14} /> Upraviť</button>}
                   {canUpdate && workOrder.status !== "DONE" && <button className="button button-outline button-small" onClick={() => setEditingScheduleOrderId((current) => current === workOrder.id ? null : workOrder.id)}><CalendarDays size={14} /> Upraviť termín</button>}
                   {canManageOrder && workOrder.status !== "DONE" && <button className="button button-outline button-small" disabled={busy} onClick={() => void completeWorkOrder(workOrder)}><CheckCircle2 size={14} /> Dokončené</button>}
