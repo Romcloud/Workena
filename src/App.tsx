@@ -3197,8 +3197,8 @@ export function App() {
             || typeof createdRow.measurement_id !== "string"
             || typeof createdRow.work_order_id !== "string"
             || typeof createdRow.customer_date !== "string"
-            || typeof createdRow.created_at !== "string"
-            || typeof createdRow.updated_at !== "string"
+            || typeof createdRow.customer_created_at !== "string"
+            || typeof createdRow.customer_updated_at !== "string"
             || typeof createdRow.work_order_due_date !== "string"
             || typeof createdRow.performed_at !== "string") {
             throw new Error("Databáza nepotvrdila vytvorenie zákazníka, zamerania a zákazky.");
@@ -3217,8 +3217,8 @@ export function App() {
             contact_details: contactDetails,
             estimated_price: null,
             status: "NO_RESPONSE",
-            created_at: createdRow.created_at,
-            updated_at: createdRow.updated_at,
+            created_at: createdRow.customer_created_at,
+            updated_at: createdRow.customer_updated_at,
           };
           createdCustomer = newCustomer;
           customerCreatedInThisSave = true;
