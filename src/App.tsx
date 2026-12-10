@@ -14,14 +14,20 @@ import {
   Coffee,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   History,
   Home,
+  LayoutGrid,
   LayoutDashboard,
+  List,
   LogOut,
   Mail,
   MapPin,
+  Maximize2,
   MessageCircle,
+  Minimize2,
   Navigation,
   Paperclip,
   Palmtree,
@@ -646,7 +652,7 @@ export function App() {
   const [tripReturnDestination, setTripReturnDestination] = useState("");
   const [tripDifferentReturn, setTripDifferentReturn] = useState(false);
   const [attendanceMonth, setAttendanceMonth] = useState(() => localDateKey(new Date().toISOString()).slice(0, 7));
-  const [workOrderMonth, setWorkOrderMonth] = useState(() => localDateKey(new Date().toISOString()).slice(0, 7));
+  const [workOrderMonth, setWorkOrderMonth] = useState(() => localDateKey(new Date()).slice(0, 7));
   const [reportEmployeeId, setReportEmployeeId] = useState("ALL");
   const [reportDataType, setReportDataType] = useState<"ALL" | "ATTENDANCE" | "TRIPS" | "WORK_ORDERS">("ALL");
   const [attendanceNow, setAttendanceNow] = useState(Date.now());
@@ -738,6 +744,7 @@ export function App() {
   const authUserId = useRef<string | null>(null);
   const workOrderRequest = useRef(0);
   const workOrdersCompany = useRef("");
+  const customerTableDragRef = useRef<{ pointerId: number; startX: number; scrollLeft: number; moved: boolean } | null>(null);
   const workOrderPhotosRequest = useRef(0);
   const vehicleTripsRequest = useRef(0);
   const absenceRequestsRequest = useRef(0);
@@ -1686,6 +1693,20 @@ export function App() {
   useEffect(() => {
     const timer = window.setInterval(() => setAttendanceNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const mobileViewport = window.matchMedia("(max-width: 720px)");
+    const showCurrentMonth = () => {
+      if (mobileViewport.matches) setWorkOrderMonth(localDateKey(new Date()).slice(0, 7));
+    };
+    showCurrentMonth();
+    mobileViewport.addEventListener("change", showCurrentMonth);
+    const timer = window.setInterval(showCurrentMonth, 60_000);
+    return () => {
+      mobileViewport.removeEventListener("change", showCurrentMonth);
+      window.clearInterval(timer);
+    };
   }, []);
 
   const loadPhotos = useCallback(
@@ -4923,10 +4944,42 @@ export function App() {
           </form>
         </section></div>}
         <section className="records-section">
-          <div className="section-title-row"><div><h2><Users size={17} /> Databáza zákazníkov</h2><p>{visibleCustomers.length} záznamov</p></div></div>
+          <div className="section-title-row"><div><h2><Users size={17} /> Databáza zákazníkov</h2><p>{visibleCustomers.length} záznamov{visibleCustomers.length > 0 && <span className="customer-table-scroll-hint"> · Potiahnite tabuľku myšou do strán</span>}</p></div></div>
           {visibleCustomers.length === 0
             ? <div className="panel empty-state"><span className="soft-icon"><Users size={19} /></span><strong>Žiadni zákazníci</strong><p>Pridajte prvý záznam alebo upravte filter vyhľadávania.</p></div>
-            : <div className="panel customer-table-wrap"><table className="customer-table">
+            : <div
+              className="panel customer-table-wrap"
+              role="region"
+              aria-label="Zoznam zákazníkov; podržte tlačidlo myši a potiahnite do strany na zobrazenie ďalších stĺpcov"
+              tabIndex={0}
+              onPointerDown={(event) => {
+                if (event.pointerType !== "mouse" || event.button !== 0 || !(event.target instanceof Element)) return;
+                if (!event.target.closest("td, th") || event.target.closest("a, button, input, select, textarea")) return;
+                customerTableDragRef.current = {
+                  pointerId: event.pointerId,
+                  startX: event.clientX,
+                  scrollLeft: event.currentTarget.scrollLeft,
+                  moved: false,
+                };
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                const drag = customerTableDragRef.current;
+                if (!drag || drag.pointerId !== event.pointerId) return;
+                const delta = event.clientX - drag.startX;
+                if (Math.abs(delta) < 4 && !drag.moved) return;
+                drag.moved = true;
+                event.currentTarget.scrollLeft = drag.scrollLeft - delta;
+                event.preventDefault();
+              }}
+              onPointerUp={(event) => {
+                if (customerTableDragRef.current?.pointerId !== event.pointerId) return;
+                customerTableDragRef.current = null;
+                if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+              }}
+              onPointerCancel={() => { customerTableDragRef.current = null; }}
+              onLostPointerCapture={() => { customerTableDragRef.current = null; }}
+            ><table className="customer-table">
               <thead><tr><th>Dátum</th><th>Meno</th><th>Lokalita</th><th>Dopyt</th><th>Produkt</th><th>CP poslaná</th><th>Kontakt</th><th>Približná cena</th><th>Stav</th>{canViewAllCustomers && <th>Obchodník</th>}<th>Akcie</th></tr></thead>
               <tbody>{visibleCustomers.map((customer) => {
                 const salesperson = roster.find((member) => member.user_id === customer.salesperson_id);
@@ -4989,7 +5042,7 @@ export function App() {
       (assignment) => assignment.user_id === session?.user.id && assignment.accepted_at && !assignment.declined_at,
     )));
     const measurementCustomers = customers.filter((customer) => measurementCustomerIds.includes(customer.id));
-    const today = localDateKey(new Date().toISOString());
+    const today = localDateKey(new Date());
     const measuredBySalesperson = (order: WorkOrder) => order.status === "MEASURED"
       && (order.assignees ?? []).some((assignment) => assignment.accepted_at && !assignment.declined_at
         && roster.some((member) => member.user_id === assignment.user_id && member.is_salesperson));
@@ -5206,18 +5259,14 @@ export function App() {
         ? `${order.starts_at.slice(0, 5)}${order.ends_at ? ` – ${order.ends_at.slice(0, 5)}` : ""}`
         : "Bez času";
     const mobileAgendaDates = new Set([
-      ...calendarOrders
-      .filter(({ order }) => showCompletedCalendarOrders || !calendarOrderCompleted(order) || order.due_date >= today)
-        .map(({ order }) => order.due_date),
+      today,
+      ...calendarOrders.filter(({ order }) => order.due_date >= today).map(({ order }) => order.due_date),
       ...calendarCells.filter((day): day is string => Boolean(day && day >= today)),
     ]);
     const calendarDaysWithEvents = [...mobileAgendaDates].sort().flatMap((day) => {
-      const items = getCalendarDayItems(day).filter((item) =>
-        item.kind === "order"
-          ? showCompletedCalendarOrders || !calendarOrderCompleted(item.order) || day >= today
-          : day >= today
-      );
-      return items.length ? [{ day, items }] : [];
+      if (day < today) return [];
+      const items = getCalendarDayItems(day);
+      return items.length || day === today ? [{ day, items }] : [];
     });
     const renderCalendarItem = (item: ReturnType<typeof getCalendarDayItems>[number], day: string) => item.kind === "order" ? <button
       className={`calendar-order ${calendarDisplayMode === "DETAIL" ? "calendar-order-detail" : ""}`}
@@ -5262,11 +5311,6 @@ export function App() {
             {!isMeasurementsPage && <button className="button button-primary" onClick={() => setShowWorkOrderForm(true)}><Plus size={16} /> Nová zákazka</button>}
           </div>
         </header>
-        {!isMeasurementsPage && <nav className="work-order-tabs" aria-label="Podkarty zákaziek">
-          {categories.map((category) => <button key={category.id} type="button" className={`work-order-tab ${workOrderTab === category.id ? "active" : ""}`} onClick={() => setWorkOrderTab(category.id)}>
-            <span>{category.label}</span><b>{category.count}</b>
-          </button>)}
-        </nav>}
         {showMeasurementPicker && <div className="modal-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setShowMeasurementPicker(false);
         }}>
@@ -5406,28 +5450,42 @@ export function App() {
             </div>}
           </div>}
           {!isMeasurementsPage && <>
-          <div className="section-title-row">
+          <div className="section-title-row calendar-section-title">
             <div><h2><CalendarDays size={17} /> Kalendár zákaziek</h2><p>Aktívne zákazky a schválené neprítomnosti. V mobile sa zobrazujú nadchádzajúce aj nevybavené zákazky po termíne.</p></div>
-            <div className="calendar-heading-actions">
-              <div className="calendar-display-toggle" role="group" aria-label="Zobrazenie kalendára">
-                <button type="button" className={`button button-small ${calendarDisplayMode === "COMPACT" ? "button-primary" : "button-outline"}`} aria-pressed={calendarDisplayMode === "COMPACT"} onClick={() => setCalendarDisplayMode("COMPACT")}>Kompaktné</button>
-                <button type="button" className={`button button-small ${calendarDisplayMode === "DETAIL" ? "button-primary" : "button-outline"}`} aria-pressed={calendarDisplayMode === "DETAIL"} onClick={() => setCalendarDisplayMode("DETAIL")}>Detailné</button>
-              </div>
-              <button type="button" className={`button button-small ${showCompletedCalendarOrders ? "button-primary" : "button-outline"}`} aria-pressed={showCompletedCalendarOrders} onClick={() => setShowCompletedCalendarOrders((visible) => !visible)}>{showCompletedCalendarOrders ? "Skryť dokončené" : "Zobraziť dokončené"}</button>
-              <button type="button" className="button button-outline button-small calendar-visibility-toggle" onClick={() => setCalendarVisible((visible) => !visible)}>{calendarVisible ? "Skryť kalendár" : "Zobraziť kalendár"}</button>
-              <button className="button button-outline button-small calendar-expand-toggle" onClick={() => setCalendarExpanded((expanded) => !expanded)}>{calendarExpanded ? "Zmenšiť kalendár" : "Roztiahnuť kalendár"}</button>
-              <div className="attendance-month-switch calendar-month-switch">
-              <button className="employee-hours-toggle" aria-label="Predchádzajúci mesiac" onClick={() => {
+            <div className="attendance-month-switch calendar-month-switch" role="group" aria-label="Mesiac kalendára">
+              <button type="button" className="employee-hours-toggle" aria-label="Predchádzajúci mesiac" onClick={() => {
                 const previous = new Date(`${workOrderMonth}-01T12:00:00`);
                 previous.setMonth(previous.getMonth() - 1);
                 setWorkOrderMonth(localDateKey(previous).slice(0, 7));
               }}><ArrowLeft size={16} /></button>
               <strong>{new Intl.DateTimeFormat("sk-SK", { month: "long", year: "numeric" }).format(calendarMonthStart)}</strong>
-              <button className="employee-hours-toggle" aria-label="Nasledujúci mesiac" onClick={() => {
+              <button type="button" className="employee-hours-toggle" aria-label="Nasledujúci mesiac" onClick={() => {
                 const next = new Date(`${workOrderMonth}-01T12:00:00`);
                 next.setMonth(next.getMonth() + 1);
                 setWorkOrderMonth(localDateKey(next).slice(0, 7));
               }}><ArrowRight size={16} /></button>
+            </div>
+          </div>
+          <div className="panel calendar-control-bar" aria-label="Nastavenia zobrazenia kalendára">
+            <div className="calendar-control-group">
+              <span>Rozloženie</span>
+              <div className="calendar-display-toggle" role="group" aria-label="Rozloženie kalendára">
+                <button type="button" className={`button button-small calendar-view-option ${calendarDisplayMode === "COMPACT" ? "button-primary" : "button-outline"}`} aria-pressed={calendarDisplayMode === "COMPACT"} onClick={() => setCalendarDisplayMode("COMPACT")}><LayoutGrid size={14} /> Kompaktné</button>
+                <button type="button" className={`button button-small calendar-view-option ${calendarDisplayMode === "DETAIL" ? "button-primary" : "button-outline"}`} aria-pressed={calendarDisplayMode === "DETAIL"} onClick={() => setCalendarDisplayMode("DETAIL")}><List size={14} /> Detailné</button>
+              </div>
+            </div>
+            <div className="calendar-control-group calendar-display-settings">
+              <span>Zobrazenie</span>
+              <div className="calendar-control-actions">
+                <button type="button" className={`button button-small ${calendarVisible ? "button-outline" : "button-primary"}`} aria-pressed={calendarVisible} onClick={() => setCalendarVisible((visible) => !visible)}>
+                  {calendarVisible ? <><EyeOff size={14} /> Skryť kalendár</> : <><Eye size={14} /> Zobraziť kalendár</>}
+                </button>
+                <button type="button" className={`button button-small ${showCompletedCalendarOrders ? "button-primary" : "button-outline"}`} aria-pressed={showCompletedCalendarOrders} onClick={() => setShowCompletedCalendarOrders((visible) => !visible)}>
+                  <CheckCircle2 size={14} /> {showCompletedCalendarOrders ? "Skryť dokončené" : "Zobraziť dokončené"}
+                </button>
+                <button type="button" className="button button-outline button-small calendar-expand-toggle" aria-pressed={calendarExpanded} onClick={() => setCalendarExpanded((expanded) => !expanded)}>
+                  {calendarExpanded ? <><Minimize2 size={14} /> Zmenšiť kalendár</> : <><Maximize2 size={14} /> Zväčšiť kalendár</>}
+                </button>
               </div>
             </div>
           </div>
@@ -5465,12 +5523,12 @@ export function App() {
           </div>}
           {calendarVisible && <div className={`calendar-agenda ${calendarDisplayMode === "DETAIL" ? "calendar-detail-mode" : ""}`} aria-label="Udalosti kalendára zoradené podľa dňa">
             {calendarDaysWithEvents.length
-              ? calendarDaysWithEvents.map(({ day, items }) => <section className="calendar-agenda-day" key={day}>
+              ? calendarDaysWithEvents.map(({ day, items }) => <section className={`calendar-agenda-day ${day === today ? "calendar-agenda-today" : ""}`} key={day}>
                 <header className="calendar-agenda-date">
                   <strong>{Number(day.slice(-2))}</strong>
-                  <span>{new Intl.DateTimeFormat("sk-SK", { weekday: "long", day: "numeric", month: "long" }).format(new Date(`${day}T12:00:00`))}</span>
+                  <span>{day === today ? "Dnes · " : ""}{new Intl.DateTimeFormat("sk-SK", { weekday: "long", day: "numeric", month: "long" }).format(new Date(`${day}T12:00:00`))}</span>
                 </header>
-                <div className="calendar-agenda-items">{items.map((item) => item.kind === "order" ? <button
+                <div className="calendar-agenda-items">{items.length ? items.map((item) => item.kind === "order" ? <button
                   className={`calendar-agenda-item calendar-agenda-order calendar-agenda-${item.order.work_type.toLowerCase()} ${calendarOrderCompleted(item.order) ? "calendar-agenda-completed" : "calendar-agenda-pending"}`}
                   style={getCalendarEmployeeColor(item.userId)}
                   key={`agenda-order-${item.order.id}-${item.userId}`}
@@ -5504,7 +5562,8 @@ export function App() {
                   <span>{ABSENCE_TYPE_LABELS[item.request.type]}</span>
                   <small>{item.member?.full_name || item.member?.email || "Zamestnanec"} · Schválená neprítomnosť</small>
                   {calendarDisplayMode === "DETAIL" && item.request.note && <small>{item.request.note}</small>}
-                </div>)}</div>
+                </div>)
+                : <p className="calendar-agenda-empty">Dnes nemáte naplánované žiadne udalosti.</p>}</div>
               </section>)
               : <p className="calendar-agenda-empty">V tomto mesiaci zatiaľ nie sú naplánované žiadne udalosti ani zákazky.</p>}
           </div>}
@@ -5532,6 +5591,11 @@ export function App() {
             </div>}
           </section>}
           </>}
+          {!isMeasurementsPage && <nav className="work-order-tabs work-order-tabs-after-calendar" aria-label="Podkarty zákaziek">
+            {categories.map((category) => <button key={category.id} type="button" className={`work-order-tab ${workOrderTab === category.id ? "active" : ""}`} onClick={() => setWorkOrderTab(category.id)}>
+              <span>{category.label}</span><b>{category.count}</b>
+            </button>)}
+          </nav>}
         </section>
         {!isMeasurementsPage && <>
         {workOrderPopupId && <div className="modal-backdrop work-order-modal-backdrop" onMouseDown={(event) => {
