@@ -357,6 +357,33 @@ async function syncCompanyCalendarLocked(
   const orders = visibleOrderRows as WorkOrderRow[];
   const ordersById = new Map(orders.map((order) => [order.id, order]));
 
+  let removed = 0;
+  const { data: pendingDeletions, error: pendingDeletionsError } = await adminClient
+    .from("google_work_order_event_deletions")
+    .select("google_event_id")
+    .eq("company_id", connection.company_id)
+    .eq("user_id", connection.user_id);
+  if (pendingDeletionsError) throw pendingDeletionsError;
+  for (const deletion of pendingDeletions ?? []) {
+    try {
+      await googleRequest<null>(
+        connection.access_token,
+        `/calendars/primary/events/${encodeURIComponent(deletion.google_event_id)}`,
+        "DELETE",
+      );
+    } catch (reason) {
+      if (!errorMessage(reason).includes("Google Kalendár: 404")) throw reason;
+    }
+    const { error: clearDeletionError } = await adminClient
+      .from("google_work_order_event_deletions")
+      .delete()
+      .eq("company_id", connection.company_id)
+      .eq("user_id", connection.user_id)
+      .eq("google_event_id", deletion.google_event_id);
+    if (clearDeletionError) throw clearDeletionError;
+    removed++;
+  }
+
   const { data: mappingRows, error: mappingError } = await adminClient
     .from("google_work_order_events")
     .select("work_order_id, company_id, user_id, google_event_id, work_order_updated_at, google_updated_at, google_deleted_at")
@@ -392,7 +419,6 @@ async function syncCompanyCalendarLocked(
   const timeZone = Deno.env.get("WORKENA_TIMEZONE") ?? "Europe/Bratislava";
   let pulled = 0;
   let pushed = 0;
-  let removed = 0;
 
   for (const event of events) {
     const orderId = event.extendedProperties?.private?.workenaOrderId;

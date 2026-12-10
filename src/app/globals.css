@@ -364,6 +364,10 @@ button:disabled { opacity: .65; cursor: wait; }
 .assignment-notice-panel li { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
 .assignment-notice-panel li strong { flex: 1; }
 .assignment-notice-panel li span, .assignment-notice-empty { color: var(--muted); font-size: 11px; }
+.assignment-notice-panel li.assignment-inbox-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.assignment-inbox-item > strong, .assignment-inbox-item > span { grid-column: 1; }
+.assignment-inbox-item > .button { grid-column: 2; grid-row: 1 / span 2; }
+.dashboard-assignment-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; gap: 8px; }
 .assignment-notice-empty { margin: 0; }
 .work-order-create-panel { padding: 19px; }
 .work-order-form { margin-top: 0; }
@@ -376,6 +380,7 @@ button:disabled { opacity: .65; cursor: wait; }
 .work-order-tab.active b { color: #fff; background: var(--green); }
 .work-order-filter-bar { display: flex; max-width: 920px; align-items: end; gap: 12px; margin: 0 0 12px; padding: 12px; }
 .work-order-filter-bar .field { width: min(245px, 100%); margin: 0; }
+.work-order-filter-bar .work-order-search-field { width: auto; flex: 1 1 260px; }
 .work-order-filter-bar .button { margin-bottom: 1px; }
 .work-order-list { display: grid; max-width: 920px; gap: 9px; }
 .work-order-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: #6d786d; font-size: 10px; }
@@ -546,7 +551,12 @@ button:disabled { opacity: .65; cursor: wait; }
 .measurement-focus-heading h2 { margin: 4px 0 0; }
 .measurement-focus-heading p { margin: 3px 0 0; color: var(--muted); }
 .measurement-focus-list { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
-.measurement-focus-items { display: flex; flex-wrap: wrap; gap: 7px; }
+.measurement-focus-list > strong { display: flex; align-items: center; gap: 8px; }
+.measurement-focus-items { display: grid; gap: 7px; }
+.measurement-focus-item { display: flex; width: 100%; min-height: 48px; align-items: center; justify-content: space-between; gap: 12px; text-align: left; }
+.measurement-focus-item > span { display: grid; min-width: 0; gap: 3px; }
+.measurement-focus-item small { color: var(--muted); font-size: 10px; font-weight: 400; }
+.measurement-search-field { width: min(520px, 100%); margin: 0; }
 .work-order-card-modal { position: fixed; z-index: 101; top: 50%; left: 50%; width: min(920px, calc(100vw - 32px)); max-height: min(90vh, 900px); overflow-y: auto; transform: translate(-50%, -50%); }
 .work-order-modal-backdrop { z-index: 100; }
 .work-order-modal-close { flex: 0 0 auto; margin-left: auto; }
@@ -897,6 +907,8 @@ button:disabled { opacity: .65; cursor: wait; }
   .work-order-filter-bar .field { width: 100%; }
   .work-order-summary { align-items: flex-start; }
   .work-order-summary > button { margin-left: 0; }
+  .assignment-notice-panel li.assignment-inbox-item { grid-template-columns: minmax(0, 1fr); }
+  .assignment-inbox-item > .button { grid-column: 1; grid-row: auto; justify-self: start; }
   .work-order-accept-panel { align-items: flex-start; flex-direction: column; }
   .work-order-reassign-form { align-items: stretch; flex-direction: column; }
   .work-order-reassign-form select { min-width: 0; width: 100%; }

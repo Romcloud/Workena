@@ -9,6 +9,7 @@ import {
   Clock3,
   ClipboardList,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Coffee,
   Copy,
@@ -381,6 +382,10 @@ function dateLabel(value: string) {
   return new Intl.DateTimeFormat("sk-SK", { day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
 }
 
+function normalizeSearch(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLocaleLowerCase("sk");
+}
+
 function localDateKey(value: string | Date) {
   const date = typeof value === "string" ? new Date(value) : value;
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -672,11 +677,12 @@ export function App() {
   const [workOrderTab, setWorkOrderTab] = useState("SENT");
   const [workOrderSort, setWorkOrderSort] = useState<"DUE" | "ASSIGNED">("DUE");
   const [workOrderDateFilter, setWorkOrderDateFilter] = useState("");
+  const [workOrderSearch, setWorkOrderSearch] = useState("");
+  const [measurementSearch, setMeasurementSearch] = useState("");
   const [calendarVisible, setCalendarVisible] = useState(true);
   const [showCompletedCalendarOrders, setShowCompletedCalendarOrders] = useState(false);
   const [showWorkOrderForm, setShowWorkOrderForm] = useState(false);
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>([""]);
-  const [expandedDashboardOrderId, setExpandedDashboardOrderId] = useState<string | null>(null);
   const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [calendarEmployeeFilter, setCalendarEmployeeFilter] = useState("ALL");
   const [calendarDisplayMode, setCalendarDisplayMode] = useState<"COMPACT" | "DETAIL">(() => (
@@ -1594,6 +1600,21 @@ export function App() {
   }, [refreshWorkOrders]);
 
   useEffect(() => {
+    if (!client || !activeMembership?.active || !isManager || page !== "dashboard") return;
+    const refreshVisibleDashboard = () => {
+      if (document.visibilityState === "visible") {
+        void refreshWorkOrders().catch((reason: unknown) => setError(errorText(reason)));
+      }
+    };
+    const interval = window.setInterval(refreshVisibleDashboard, 60_000);
+    document.addEventListener("visibilitychange", refreshVisibleDashboard);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshVisibleDashboard);
+    };
+  }, [activeMembership?.active, client, isManager, page, refreshWorkOrders]);
+
+  useEffect(() => {
     void refreshWorkOrderPhotos().catch((reason: unknown) => setError(errorText(reason)));
   }, [refreshWorkOrderPhotos]);
 
@@ -2396,7 +2417,7 @@ export function App() {
   };
 
   const acceptWorkOrder = async (workOrderId: string) => {
-    if (!client) return;
+    if (!client) return false;
     setBusy(true);
     setError("");
     setNotice("");
@@ -2407,8 +2428,10 @@ export function App() {
       if (acceptError) throw acceptError;
       await refreshWorkOrders();
       setNotice("Zákazku ste prijali.");
+      return true;
     } catch (reason: unknown) {
       setError(errorText(reason));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -2431,6 +2454,19 @@ export function App() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const openWorkOrderDetails = (workOrderId: string) => {
+    setWorkOrderSearch("");
+    setWorkOrderDateFilter("");
+    setWorkOrderTab("ALL");
+    setExpandedWorkOrderId(workOrderId);
+    setWorkOrderPopupId(workOrderId);
+    setPage("workOrders");
+  };
+
+  const acceptAndOpenWorkOrder = async (workOrderId: string) => {
+    if (await acceptWorkOrder(workOrderId)) openWorkOrderDetails(workOrderId);
   };
 
   const reassignDeclinedWorkOrder = async (event: FormEvent<HTMLFormElement>, order: WorkOrder) => {
@@ -4983,6 +5019,19 @@ export function App() {
       const currentAssignment = (order.assignees ?? []).find((assignment) => assignment.user_id === session?.user.id);
       if (isMeasurementsPage) return workOrderMeasurementIds.includes(order.id);
       if (workOrderDateFilter && order.due_date !== workOrderDateFilter) return false;
+      if (workOrderSearch.trim()) {
+        const linkedCustomer = order.customer_id ? customers.find((customer) => customer.id === order.customer_id) : undefined;
+        const searchableValues = [
+          order.title,
+          order.customer_name,
+          linkedCustomer?.full_name,
+          order.address,
+          linkedCustomer?.location,
+          order.due_date,
+          dateLabel(`${order.due_date}T12:00:00`),
+        ];
+        if (!searchableValues.some((value) => normalizeSearch(value ?? "").includes(normalizeSearch(workOrderSearch)))) return false;
+      }
       if (workOrderTab === "ALL") return true;
       if (workOrderTab === "SENT") return canViewCompanyWorkOrders
         ? order.status !== "DONE" && (order.assignees ?? []).some((assignment) => !assignment.accepted_at && !assignment.declined_at)
@@ -5007,6 +5056,29 @@ export function App() {
       };
       return getAssignmentDate(left).localeCompare(getAssignmentDate(right));
     });
+    const measurementSearchTerm = normalizeSearch(measurementSearch);
+    const visibleMeasurementOrders = filteredWorkOrders
+      .filter((order) => {
+        if (!measurementSearchTerm) return true;
+        const linkedCustomer = order.customer_id ? customers.find((customer) => customer.id === order.customer_id) : undefined;
+        return [
+          order.customer_name,
+          linkedCustomer?.full_name,
+          order.address,
+          linkedCustomer?.location,
+          order.title,
+        ].some((value) => normalizeSearch(value ?? "").includes(measurementSearchTerm));
+      })
+      .sort((left, right) => {
+        const leftCustomer = left.customer_id ? customers.find((customer) => customer.id === left.customer_id) : undefined;
+        const rightCustomer = right.customer_id ? customers.find((customer) => customer.id === right.customer_id) : undefined;
+        return (left.customer_name || leftCustomer?.full_name || left.title)
+          .localeCompare(right.customer_name || rightCustomer?.full_name || right.title, "sk");
+      });
+    const visibleMeasurementCustomers = measurementCustomers
+      .filter((customer) => !measurementSearchTerm
+        || [customer.full_name, customer.location].some((value) => normalizeSearch(value).includes(measurementSearchTerm)))
+      .sort((left, right) => left.full_name.localeCompare(right.full_name, "sk"));
     const calendarOrders = workOrders.flatMap((order) => {
       if (order.status === "DONE" && !showCompletedCalendarOrders) return [];
       const assignments = order.assignees ?? [];
@@ -5277,38 +5349,60 @@ export function App() {
                 setShowMeasurementPicker(true);
               }}><Ruler size={16} /> Nové zameranie</button>
             </div>
-            {filteredWorkOrders.length > 0 && <div className="measurement-focus-list">
-              <strong>Zákazky so zameraním</strong>
+            <label className="field measurement-search-field">
+              <span>Filtrovať podľa zákazníka, adresy alebo zákazky</span>
+              <input type="search" value={measurementSearch} onChange={(event) => setMeasurementSearch(event.target.value)} placeholder="Meno, adresa alebo názov zákazky" />
+            </label>
+            {visibleMeasurementOrders.length > 0 && <div className="measurement-focus-list">
+              <strong>Zamerania pri zákazkách <span className="count-pill">{visibleMeasurementOrders.length}</span></strong>
               <div className="measurement-focus-items">
-                {filteredWorkOrders.map((workOrder) => <button
-                  key={workOrder.id}
-                  type="button"
-                  className="button button-outline button-small"
-                  onClick={() => {
-                    setError("");
-                    setNotice("");
-                    setMeasurementSavedRecordId(null);
-                    setEditingMeasurement(null);
-                    setMeasurementWindowIndexes([0]);
-                    setMeasurementSpaceModes({ 0: "dimensions" });
-                    setSelectedMeasurementOrderId(workOrder.id);
-                    setSelectedMeasurementCustomerId(null);
-                  }}
-                ><ClipboardList size={14} /> {workOrder.title}</button>)}
+                {visibleMeasurementOrders.map((workOrder) => {
+                  const customer = workOrder.customer_id ? customers.find((item) => item.id === workOrder.customer_id) : undefined;
+                  return <button
+                    key={workOrder.id}
+                    type="button"
+                    className="button button-outline button-small measurement-focus-item"
+                    onClick={() => {
+                      setError("");
+                      setNotice("");
+                      setMeasurementSavedRecordId(null);
+                      setEditingMeasurement(null);
+                      setMeasurementWindowIndexes([0]);
+                      setMeasurementSpaceModes({ 0: "dimensions" });
+                      setSelectedMeasurementOrderId(workOrder.id);
+                      setSelectedMeasurementCustomerId(null);
+                    }}
+                  >
+                    <span><strong>{workOrder.customer_name || customer?.full_name || workOrder.title}</strong><small>{[workOrder.title, workOrder.address].filter(Boolean).join(" · ")}</small></span>
+                    <ChevronRight size={15} />
+                  </button>;
+                })}
               </div>
             </div>}
-            {measurementCustomers.length > 0 && <div className="measurement-focus-list">
-              <strong>Samostatné zamerania zákazníkov</strong>
+            {visibleMeasurementCustomers.length > 0 && <div className="measurement-focus-list">
+              <strong>Samostatné zamerania zákazníkov <span className="count-pill">{visibleMeasurementCustomers.length}</span></strong>
               <div className="measurement-focus-items">
-                {measurementCustomers.map((customer) => <button key={customer.id} type="button" className="button button-outline button-small" onClick={() => {
-                  setSelectedMeasurementOrderId(null);
-                  setSelectedMeasurementCustomerId(customer.id);
-                  setEditingMeasurement(null);
-                  setMeasurementSavedRecordId(null);
-                  setMeasurementWindowIndexes([0]);
-                  setError("");
-                }}>{customer.full_name}</button>)}
+                {visibleMeasurementCustomers.map((customer) => <button
+                  key={customer.id}
+                  type="button"
+                  className="button button-outline button-small measurement-focus-item"
+                  onClick={() => {
+                    setSelectedMeasurementOrderId(null);
+                    setSelectedMeasurementCustomerId(customer.id);
+                    setEditingMeasurement(null);
+                    setMeasurementSavedRecordId(null);
+                    setMeasurementWindowIndexes([0]);
+                    setError("");
+                  }}
+                >
+                  <span><strong>{customer.full_name}</strong><small>{customer.location}</small></span>
+                  <ChevronRight size={15} />
+                </button>)}
               </div>
+            </div>}
+            {visibleMeasurementOrders.length === 0 && visibleMeasurementCustomers.length === 0 && <div className="panel empty-state">
+              <strong>{measurementSearchTerm ? "Nenašli sa žiadne zamerania" : "Zatiaľ tu nie sú žiadne zamerania"}</strong>
+              <p>{measurementSearchTerm ? "Skúste iné meno, adresu alebo názov zákazky." : "Po vytvorení zamerania sa záznamy zobrazia v tomto zozname."}</p>
             </div>}
           </div>}
           {!isMeasurementsPage && <>
@@ -5449,9 +5543,13 @@ export function App() {
         <section className="records-section">
           <div className="section-title-row"><div><h2><ClipboardList size={17} /> Zoznam zákaziek</h2><p>{canViewCompanyWorkOrders ? "Zákazky celej firmy." : "Zákazky priradené vám."}</p></div><span className="count-pill">{filteredWorkOrders.length} zákaziek</span></div>
           <div className="panel work-order-filter-bar">
+            <label className="field work-order-search-field"><span>Hľadať meno, adresu alebo dátum</span><input type="search" value={workOrderSearch} onChange={(event) => setWorkOrderSearch(event.target.value)} placeholder="Zákazník, adresa, názov, dátum…" /></label>
             <label className="field"><span>Usporiadať podľa</span><select value={workOrderSort} onChange={(event) => setWorkOrderSort(event.target.value as "DUE" | "ASSIGNED")}><option value="DUE">Najbližšieho termínu</option><option value="ASSIGNED">Dátumu pridelenia</option></select></label>
             <label className="field"><span>Filtrovať podľa termínu</span><input type="date" value={workOrderDateFilter} onChange={(event) => setWorkOrderDateFilter(event.target.value)} /></label>
-            {workOrderDateFilter && <button className="button button-quiet button-small" onClick={() => setWorkOrderDateFilter("")}>Zrušiť filter</button>}
+            {(workOrderDateFilter || workOrderSearch) && <button className="button button-quiet button-small" onClick={() => {
+              setWorkOrderDateFilter("");
+              setWorkOrderSearch("");
+            }}>Zrušiť filtre</button>}
           </div>
           {workOrders.length === 0
             ? <div className="panel empty-state"><span className="soft-icon"><ClipboardList size={19} /></span><strong>Zatiaľ tu nie sú žiadne zákazky</strong><p>{canViewCompanyWorkOrders ? "Priraďte prvú zákazku pracovníkovi." : "Keď vám vlastník priradí zákazku, zobrazí sa tu."}</p></div>
@@ -6549,45 +6647,29 @@ export function App() {
                 </div>;
               })()}
               {isEmployeeUser && (() => {
-                const myOrders = workOrders.filter((order) =>
-                  (order.assignees?.length
-                    ? order.assignees.some((assignment) => assignment.user_id === session?.user.id && !assignment.declined_at)
-                    : order.assignee_id === session?.user.id));
-                const activeOrders = myOrders
-                  .filter((order) => order.status !== "DONE" && !(activeMembership?.is_salesperson && order.status === "MEASURED"))
+                const pendingOrders = workOrders.filter((order) => {
+                  if (order.status === "DONE") return false;
+                  return order.assignees?.length
+                      ? order.assignees.some((assignment) => assignment.user_id === session?.user.id
+                        && !assignment.accepted_at && !assignment.declined_at && !assignment.reassigned_at)
+                      : order.assignee_id === session?.user.id;
+                })
                   .sort((a, b) => a.due_date.localeCompare(b.due_date)
                     || (a.starts_at ?? "99:99").localeCompare(b.starts_at ?? "99:99"));
-                const todayKey = localDateKey(new Date().toISOString());
                 return <section className="panel assignment-notice-panel">
-                  <div className="panel-heading"><div><h2><ClipboardList size={17} /> Moje pridelené zákazky</h2><p>Zákazky priradené vám, ktoré ešte nie sú dokončené.</p></div><span className="count-pill">{activeOrders.length} aktívnych</span></div>
-                  {activeOrders.length
-                    ? <ul>{activeOrders.map((order) => {
-                      const assignment = (order.assignees ?? []).find((item) => item.user_id === session?.user.id);
-                      const overdue = order.status !== "DONE" && order.due_date < todayKey;
-                      const expanded = expandedDashboardOrderId === order.id;
-                      return <li key={order.id}>
-                        <strong>{order.title}</strong>
-                        <span className={overdue ? "work-order-overdue" : ""}>Termín {dateLabel(`${order.due_date}T12:00:00`)}{order.time_to_arrange ? " · čas treba dohodnúť" : order.starts_at ? ` · ${order.starts_at.slice(0, 5)} – ${order.ends_at?.slice(0, 5) ?? "—"}` : ""}{overdue ? " · po termíne" : ""}</span>
-                        <span className={`status-pill work-order-status work-order-${order.status.toLowerCase()}`}>{workOrderStatusName(order.status)}</span>
-                        {assignment && !assignment.accepted_at && !assignment.declined_at && <span className="status-pill status-pending">Čaká na potvrdenie</span>}
-                        <button className="button button-outline button-small" aria-expanded={expanded} onClick={() => setExpandedDashboardOrderId(expanded ? null : order.id)}>{expanded ? "Skryť podrobnosti" : "Zobraziť podrobnosti"}</button>
-                        {expanded && <div className="dashboard-order-details">
-                          <span><MapPin size={14} /> {order.address}</span>
-                          <p>{order.description}</p>
-                          <div className="work-order-actions">
-                            <a className="button button-outline button-small" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.address)}`} target="_blank" rel="noreferrer"><Navigation size={14} /> Navigovať</a>
-                            {order.contact_phone && <a className="button button-outline button-small" href={`tel:${order.contact_phone}`}><Phone size={14} /> Zavolať</a>}
-                            <button className="button button-outline button-small" onClick={() => {
-                              setWorkOrderTab("ALL");
-                              setExpandedWorkOrderId(order.id);
-                              setWorkOrderPopupId(order.id);
-                              setPage("workOrders");
-                            }}>Otvoriť zákazku</button>
-                          </div>
-                        </div>}
-                      </li>;
-                    })}</ul>
-                    : <p className="assignment-notice-empty">Momentálne nemáte žiadne pridelené zákazky.</p>}
+                  <div className="panel-heading"><div><h2><ClipboardList size={17} /> Čo je nové?</h2><p>Nové zákazky čakajú na vaše rozhodnutie.</p></div><span className="count-pill">{pendingOrders.length} nových</span></div>
+                  {pendingOrders.length
+                      ? <ul>{pendingOrders.map((order) => <li className="assignment-inbox-item" key={order.id}>
+                        <strong>{order.customer_name || order.title}</strong>
+                        <span>{order.title} · {dateLabel(`${order.due_date}T12:00:00`)} · {order.address}</span>
+                        <span className="status-pill status-pending">Čaká na potvrdenie</span>
+                        <div className="dashboard-assignment-actions">
+                          <button className="button button-primary button-small" disabled={busy} onClick={() => void acceptAndOpenWorkOrder(order.id)}>Potvrdiť a otvoriť</button>
+                          <button className="button button-outline button-small" disabled={busy} onClick={() => void acceptWorkOrder(order.id)}>Len potvrdiť</button>
+                          <button className="button button-danger button-small" disabled={busy} onClick={() => void rejectWorkOrder(order.id)}>Zamietnuť</button>
+                        </div>
+                      </li>)}</ul>
+                      : <p className="assignment-notice-empty">Všetko vybavené. Momentálne nemáte nové pridelené zákazky.</p>}
                 </section>;
               })()}
               <section className="stats-grid">
@@ -6596,17 +6678,22 @@ export function App() {
                 <div className="stat-card"><span className="stat-label">{isManager ? "Členovia tímu" : "Moje záznamy tento mesiac"}</span><span className={`stat-icon ${isManager ? "stat-green" : "stat-purple"}`}>{isManager ? <Users size={17} /> : <ClipboardList size={17} />}</span><strong>{isManager ? roster.filter((member) => member.active).length : monthlyEntries.length}</strong><span className="stat-foot">{isManager ? "Aktívni členovia firmy" : "Zapísané pracovné dni"}</span></div>
               </section>
               {isManager && (() => {
-                const waiting = workOrders.flatMap((order) => (order.status === "DONE" ? [] : (order.assignees ?? [])
-                  .filter((assignment) => !assignment.accepted_at && !assignment.declined_at)
+                const inboxItems = workOrders.flatMap((order) => (order.status === "DONE" ? [] : (order.assignees ?? [])
+                  .filter((assignment) => !assignment.reassigned_at && (!assignment.accepted_at || assignment.declined_at))
                   .map((assignment) => ({
                     order,
                     employee: roster.find((member) => member.user_id === assignment.user_id),
+                    kind: assignment.declined_at ? "declined" as const : "waiting" as const,
                   }))));
                 return <section className="panel assignment-notice-panel">
-                  <div className="panel-heading"><div><h2><Users size={17} /> Potvrdenie priradených zákaziek</h2><p>Prehľad zamestnancov, ktorí ešte nepotvrdili pridelenú prácu.</p></div><span className="count-pill">{waiting.length} čaká</span></div>
-                  {waiting.length
-                    ? <ul>{waiting.map(({ order, employee }) => <li key={`${order.id}-${employee?.user_id ?? order.assignee_id}`}><strong>{order.title}</strong><span>{employee?.full_name || employee?.email || "Zamestnanec"} · termín {dateLabel(`${order.due_date}T12:00:00`)}</span><button className="button button-outline button-small" onClick={() => setPage("workOrders")}>Zobraziť</button></li>)}</ul>
-                    : <p className="assignment-notice-empty">Všetky priradenia sú potvrdené.</p>}
+                  <div className="panel-heading"><div><h2><Users size={17} /> Čo je nové?</h2><p>Čakajúce potvrdenia a zákazky odmietnuté členmi tímu.</p></div><span className="count-pill">{inboxItems.length} upozornení</span></div>
+                  {inboxItems.length
+                    ? <ul>{inboxItems.map(({ order, employee, kind }) => <li className="assignment-inbox-item" key={`${order.id}-${employee?.user_id ?? order.assignee_id}-${kind}`}>
+                      <strong>{order.customer_name || order.title}</strong>
+                      <span>{kind === "declined" ? `Odmietol: ${employee?.full_name || employee?.email || "Zamestnanec"}` : `Čaká na potvrdenie: ${employee?.full_name || employee?.email || "Zamestnanec"}`} · {order.title} · {dateLabel(`${order.due_date}T12:00:00`)}</span>
+                      <button className="button button-outline button-small" onClick={() => openWorkOrderDetails(order.id)}>Otvoriť zákazku</button>
+                    </li>)}</ul>
+                    : <p className="assignment-notice-empty">Všetko vybavené. Nie sú tu nové priradenia ani odmietnuté zákazky.</p>}
                 </section>;
               })()}
               {isManager && <section className="employee-hours-section">
