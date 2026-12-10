@@ -311,7 +311,8 @@ button:disabled { opacity: .65; cursor: wait; }
 .team-announcement-form .form-actions { justify-content: flex-start; }
 .team-announcement-list { display: grid; gap: 8px; margin-top: 12px; }
 .team-announcement { display: grid; gap: 5px; padding: 11px 12px; border: 1px solid #e8eee6; border-radius: 8px; background: #fafcf9; }
-.team-announcement-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: #435544; font-size: 11px; }
+.team-announcement-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #435544; font-size: 11px; }
+.team-announcement-actions { display: flex; align-items: center; gap: 8px; }
 .team-announcement-heading small { color: #8a9388; font-size: 9px; white-space: nowrap; }
 .team-announcement p { margin: 0; color: #657165; font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
 .company-settings { padding: 19px; }

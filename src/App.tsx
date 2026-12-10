@@ -177,6 +177,23 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Požiadavku sa nepodarilo dokončiť. Skúste to znova.";
 }
 
+function normalizeMeasurementFields(fields: MeasurementField[]): MeasurementField[] {
+  return fields.map((field) => ({
+    id: field.id.trim(),
+    label: field.label.trim(),
+    type: field.type,
+    scope: field.scope,
+    required: field.required ?? false,
+    active: field.active ?? true,
+    ...(field.type === "select" ? {
+      options: (field.options ?? []).map((option) => {
+        const label = option.label.trim();
+        return { value: option.value.trim() || label, label };
+      }),
+    } : {}),
+  }));
+}
+
 function authEmailForLogin(email: string) {
   const normalizedEmail = email.trim().toLowerCase();
   return LOGIN_EMAIL_ALIASES[normalizedEmail] ?? normalizedEmail;
@@ -642,6 +659,7 @@ export function App() {
   const [draftMeasurementTypeIncludesEmail, setDraftMeasurementTypeIncludesEmail] = useState(true);
   const [draftMeasurementTypeIncludesPhone, setDraftMeasurementTypeIncludesPhone] = useState(true);
   const [teamAnnouncements, setTeamAnnouncements] = useState<TeamAnnouncement[]>([]);
+  const [editingAnnouncementId, setEditingAnnouncementId] = useState<string | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [workOrderPhotos, setWorkOrderPhotos] = useState<WorkOrderPhotoView[]>([]);
   const [pendingWorkOrderPhotos, setPendingWorkOrderPhotos] = useState<WorkOrderPhotoFiles>({});
@@ -2600,20 +2618,32 @@ export function App() {
       setError("Vyplňte názov aj text oznamu.");
       return;
     }
+    const isEditing = Boolean(editingAnnouncementId);
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const { error: announcementError } = await client.from("team_announcements").insert({
-        company_id: activeCompanyId,
-        created_by: session.user.id,
-        title,
-        body,
-      });
-      if (announcementError) throw announcementError;
+      if (editingAnnouncementId) {
+        const { error: updateError } = await client.from("team_announcements")
+          .update({ title, body })
+          .eq("company_id", activeCompanyId)
+          .eq("id", editingAnnouncementId)
+          .select("id")
+          .single();
+        if (updateError) throw updateError;
+      } else {
+        const { error: announcementError } = await client.from("team_announcements").insert({
+          company_id: activeCompanyId,
+          created_by: session.user.id,
+          title,
+          body,
+        });
+        if (announcementError) throw announcementError;
+      }
       await refreshTeamAnnouncements();
       formElement.reset();
-      setNotice("Oznam bol zverejnený v časti Čo je nové.");
+      setEditingAnnouncementId(null);
+      setNotice(isEditing ? "Oznam bol upravený." : "Oznam bol zverejnený v časti Čo je nové.");
     } catch (reason: unknown) {
       setError(errorText(reason));
     } finally {
@@ -3237,6 +3267,7 @@ export function App() {
       setError("Typy zamerania môže spravovať vlastník alebo vedúci predaja.");
       return;
     }
+    const updatingExistingType = Boolean(draftMeasurementTypeId);
     const name = draftMeasurementTypeName.trim();
     const activeIds = draftMeasurementFields.map((field) => field.id);
     if (!name || name.length > 120) {
@@ -3252,16 +3283,7 @@ export function App() {
       setError("Každé pole musí mať názov a výberové polia musia mať 1 až 50 neprázdnych, jedinečných možností.");
       return;
     }
-    const fields = draftMeasurementFields.map((field) => ({
-      ...field,
-      label: field.label.trim(),
-      options: field.type === "select"
-        ? field.options?.map((option) => {
-          const label = option.label.trim();
-          return { value: option.value.trim() || label, label };
-        })
-        : field.options,
-    }));
+    const fields = normalizeMeasurementFields(draftMeasurementFields);
     setMeasurementSettingsBusy(true);
     setError("");
     try {
@@ -3296,7 +3318,7 @@ export function App() {
       setDraftMeasurementFields(savedType.fields);
       setDraftMeasurementTypeIncludesEmail(savedType.include_email);
       setDraftMeasurementTypeIncludesPhone(savedType.include_phone);
-      setNotice("Typ zamerania bol uložený.");
+      setNotice(updatingExistingType ? "Zmeny typu zamerania boli uložené." : "Nový typ zamerania bol vytvorený.");
     } catch (reason: unknown) {
       setError(`Typ zamerania sa nepodarilo uložiť: ${errorText(reason)}`);
     } finally {
@@ -3322,16 +3344,7 @@ export function App() {
     setMeasurementSettingsBusy(true);
     setError("");
     try {
-      const fields = draftMeasurementFields.map((field) => ({
-          ...field,
-          label: field.label.trim(),
-          options: field.type === "select"
-            ? field.options?.map((option) => {
-              const label = option.label.trim();
-              return { value: option.value.trim() || label, label };
-            })
-            : field.options,
-        }));
+      const fields = normalizeMeasurementFields(draftMeasurementFields);
       const { error: saveError } = await client.from("company_measurement_types")
         .update({ fields, updated_at: new Date().toISOString() })
         .eq("company_id", activeCompanyId)
@@ -3477,7 +3490,7 @@ export function App() {
       <div className="form-actions">
         <button type="button" className="button button-outline button-small" disabled={measurementSettingsBusy || draftMeasurementFields.length >= 30} onClick={addMeasurementField}><Plus size={14} /> Pridať parameter</button>
         <button type="button" className="button button-quiet" disabled={measurementSettingsBusy} onClick={onCancel}>Zrušiť</button>
-        <button type="button" className="button button-primary button-small" disabled={measurementSettingsBusy} onClick={() => void (saveType ? saveMeasurementTypeSettings() : saveMeasurementFieldSettings())}>{measurementSettingsBusy ? "Ukladám…" : saveType ? "Uložiť typ a parametre" : "Uložiť parametre"}</button>
+        <button type="button" className="button button-primary button-small" disabled={measurementSettingsBusy} onClick={() => void (saveType ? saveMeasurementTypeSettings() : saveMeasurementFieldSettings())}>{measurementSettingsBusy ? "Ukladám…" : saveType ? draftMeasurementTypeId ? "Uložiť zmeny typu" : "Vytvoriť typ merania" : "Uložiť parametre"}</button>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
     </section>
@@ -6836,6 +6849,8 @@ export function App() {
       : <p className="assignment-notice-empty">Momentálne nie sú žiadne nové oznamy.</p>}
   </section>;
 
+  const editingAnnouncement = teamAnnouncements.find((announcement) => announcement.id === editingAnnouncementId) ?? null;
+
   const renderTeam = () => (
     <section className="content-page">
       <header className="dashboard-title-row"><div><span className="eyebrow">FIREMNÝ PRIESTOR</span><h1>Tím</h1><p>{isManager ? "Správa členov a ich prístupu k údajom firmy." : "Členovia tímu a oznamy pre obchodný tím."}</p></div></header>
@@ -6843,14 +6858,22 @@ export function App() {
         {renderCompanyJoinRequests()}
         {canAccessTeam && <section className="panel team-announcements-panel">
           <div className="panel-heading"><div><h2><Megaphone size={17} /> Oznamy tímu</h2><p>Oznamy sa zobrazia všetkým členom v časti Čo je nové.</p></div><span className="count-pill">{teamAnnouncements.length} oznamov</span></div>
-          <form className="team-announcement-form" onSubmit={(event) => void createTeamAnnouncement(event)}>
-            <label className="field"><span>Názov oznamu</span><input name="title" maxLength={160} placeholder="napr. Zmena pracovného času" /></label>
-            <label className="field"><span>Informácia pre tím</span><textarea name="body" rows={3} maxLength={4000} placeholder="Napíšte oznam alebo dôležitú informáciu…" /></label>
+          <form key={editingAnnouncement?.id ?? "new-announcement"} className="team-announcement-form" onSubmit={(event) => void createTeamAnnouncement(event)}>
+            <div className="section-title-row"><div><h3>{editingAnnouncement ? "Upraviť oznam" : "Pridať oznam"}</h3><p>{editingAnnouncement ? "Zmeny sa zobrazia všetkým členom tímu." : "Nový oznam sa zobrazí v časti Čo je nové."}</p></div></div>
+            <label className="field"><span>Názov oznamu</span><input name="title" maxLength={160} defaultValue={editingAnnouncement?.title ?? ""} placeholder="napr. Zmena pracovného času" /></label>
+            <label className="field"><span>Informácia pre tím</span><textarea name="body" rows={3} maxLength={4000} defaultValue={editingAnnouncement?.body ?? ""} placeholder="Napíšte oznam alebo dôležitú informáciu…" /></label>
             {error && <p className="form-error" role="alert">{error}</p>}
-            <div className="form-actions"><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Zverejňujem…" : "Zverejniť oznam"}</button></div>
+            <div className="form-actions">
+              {editingAnnouncement && <button type="button" className="button button-quiet" disabled={busy} onClick={() => setEditingAnnouncementId(null)}>Zrušiť úpravu</button>}
+              <button type="submit" className="button button-primary" disabled={busy}>{busy ? "Ukladám…" : editingAnnouncement ? "Uložiť zmeny" : "Zverejniť oznam"}</button>
+            </div>
           </form>
           {teamAnnouncements.length > 0 && <div className="team-announcement-list">{teamAnnouncements.map((announcement) => <article className="team-announcement" key={announcement.id}>
-            <div className="team-announcement-heading"><strong>{announcement.title}</strong><small>{dateLabel(announcement.created_at)}</small></div>
+            <div className="team-announcement-heading"><strong>{announcement.title}</strong><div className="team-announcement-actions"><small>{dateLabel(announcement.created_at)}</small><button type="button" className="button button-outline button-small" disabled={busy} onClick={() => {
+              setEditingAnnouncementId(announcement.id);
+              setError("");
+              setNotice("");
+            }}>Upraviť</button></div></div>
             <p>{announcement.body}</p>
           </article>)}</div>}
         </section>}
