@@ -23,6 +23,7 @@ import {
   LayoutDashboard,
   List,
   LogOut,
+  Megaphone,
   Mail,
   MapPin,
   Maximize2,
@@ -52,7 +53,7 @@ import { PushNotificationSettings, removeDevicePushSubscription } from "./PushNo
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, supabaseConfigurationError } from "./lib/supabase";
-import type { AbsenceRequest, AbsenceStatus, AbsenceType, AdminCompanyRow, AttendanceBreak, AttendanceShift, Company, CompanyJoinRequest, CompanyPlan, CompanySearchResult, Customer, CustomerStatus, EntryStatus, MeasurementCustomFields, MeasurementField, Membership, PaymentPlan, PaymentRequest, Photo, Role, VehicleTrip, WorkEntry, WorkOrder, WorkOrderAssignment, WorkOrderMeasurement, WorkOrderMeasurementWindow, WorkOrderPhoto, WorkOrderStatus, WorkOrderType } from "./lib/types";
+import type { AbsenceRequest, AbsenceStatus, AbsenceType, AdminCompanyRow, AttendanceBreak, AttendanceShift, Company, CompanyJoinRequest, CompanyPlan, CompanySearchResult, Customer, CustomerStatus, EntryStatus, MeasurementCustomFields, MeasurementField, MeasurementType, Membership, PaymentPlan, PaymentRequest, Photo, Role, TeamAnnouncement, VehicleTrip, WorkEntry, WorkOrder, WorkOrderAssignment, WorkOrderMeasurement, WorkOrderMeasurementWindow, WorkOrderPhoto, WorkOrderStatus, WorkOrderType } from "./lib/types";
 import { TermsOfService } from "./TermsOfService";
 import { PrivacyPolicy } from "./PrivacyPolicy";
 import { GOOGLE_SHEETS_APPS_SCRIPT } from "./lib/googleSheetsAppsScript";
@@ -243,8 +244,11 @@ type MeasurementDraft = {
   updatedAt: string;
 };
 
-function measurementDraftKey(companyId: string, userId: string, orderId: string | null, customerId: string | null) {
-  return `workena-measurement-draft:${companyId}:${userId}:${orderId ? `order-${orderId}` : `customer-${customerId ?? "unknown"}`}`;
+type WorkOrderCustomerMatch = Pick<Customer, "id" | "full_name" | "location">;
+
+function measurementDraftKey(companyId: string, userId: string, orderId: string | null, customerId: string | null, typeId?: string) {
+  const target = orderId ? `order-${orderId}` : `customer-${customerId ?? "unknown"}`;
+  return `workena-measurement-draft:${companyId}:${userId}:${target}${typeId ? `:type-${typeId}` : ""}`;
 }
 
 function measurementSpaceSizeLabel(space: WorkOrderMeasurementWindow) {
@@ -285,6 +289,7 @@ async function downloadMeasurementPdf(order: WorkOrder | null, measurement: Work
     content: [
       { text: "Záznam zo zamerania", style: "title" },
       { text: `${order ? "Zákazka" : "Zákazník"}: ${name}${order?.customer_name ? ` · ${order.title}` : ""}` },
+      ...(measurement.custom_fields?.type_name ? [{ text: `Typ merania: ${measurement.custom_fields.type_name}` }] : []),
       { text: `Vytvorené ${new Date(measurement.created_at).toLocaleString("sk-SK")}`, margin: [0, 0, 0, 12] },
       { text: "Technické údaje", style: "heading" },
       ...(measurement.custom_fields?.configured
@@ -341,6 +346,7 @@ function downloadMeasurementReport(
 <title>Zameranie – ${escapeHtml(reportName)}</title>
 <style>body{font:15px/1.5 Arial,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;color:#243128}h1{color:#315b43}h2{margin-top:30px;font-size:18px}dl{display:grid;grid-template-columns:180px 1fr;gap:8px}dt{color:#657366}dd{margin:0;font-weight:600}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;padding:9px;border:1px solid #dfe6de}th{background:#f1f6f0}small{color:#738073}@media print{body{margin:0}}</style>
 <h1>Záznam zo zamerania</h1>
+${measurement.custom_fields?.type_name ? `<p><strong>Typ merania:</strong> ${escapeHtml(measurement.custom_fields.type_name)}</p>` : ""}
 <p><strong>${order ? "Zákazka" : "Zákazník"}:</strong> ${escapeHtml(reportName)}${order?.customer_name ? ` · ${escapeHtml(order.title)}` : ""}</p>
 <p><small>Vytvorené ${escapeHtml(new Date(measurement.created_at).toLocaleString("sk-SK"))}</small></p>
 <h2>Technické údaje</h2>
@@ -613,6 +619,11 @@ export function App() {
   const [measurementPickerTargetId, setMeasurementPickerTargetId] = useState("");
   const [workOrderMeasurements, setWorkOrderMeasurements] = useState<WorkOrderMeasurement[]>([]);
   const [measurementLoading, setMeasurementLoading] = useState(false);
+  const [measurementCustomerContactLookup, setMeasurementCustomerContactLookup] = useState<{
+    orderId: string;
+    loading: boolean;
+    details: string | null;
+  } | null>(null);
   const [measurementSavedRecordId, setMeasurementSavedRecordId] = useState<string | null>(null);
   const [editingMeasurement, setEditingMeasurement] = useState<WorkOrderMeasurement | null>(null);
   const [measurementDraft, setMeasurementDraft] = useState<MeasurementDraft | null>(null);
@@ -620,9 +631,17 @@ export function App() {
   const [measurementWindowIndexes, setMeasurementWindowIndexes] = useState<number[]>([0]);
   const [measurementSpaceModes, setMeasurementSpaceModes] = useState<Record<number, "dimensions" | "area">>({});
   const [measurementFields, setMeasurementFields] = useState<MeasurementField[]>([]);
+  const [measurementTypes, setMeasurementTypes] = useState<MeasurementType[]>([]);
+  const [selectedMeasurementTypeId, setSelectedMeasurementTypeId] = useState("");
   const [draftMeasurementFields, setDraftMeasurementFields] = useState<MeasurementField[]>([]);
   const [showMeasurementSettings, setShowMeasurementSettings] = useState(false);
   const [measurementSettingsBusy, setMeasurementSettingsBusy] = useState(false);
+  const [showMeasurementTypeSettings, setShowMeasurementTypeSettings] = useState(false);
+  const [draftMeasurementTypeId, setDraftMeasurementTypeId] = useState<string | null>(null);
+  const [draftMeasurementTypeName, setDraftMeasurementTypeName] = useState("");
+  const [draftMeasurementTypeIncludesEmail, setDraftMeasurementTypeIncludesEmail] = useState(true);
+  const [draftMeasurementTypeIncludesPhone, setDraftMeasurementTypeIncludesPhone] = useState(true);
+  const [teamAnnouncements, setTeamAnnouncements] = useState<TeamAnnouncement[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [workOrderPhotos, setWorkOrderPhotos] = useState<WorkOrderPhotoView[]>([]);
   const [pendingWorkOrderPhotos, setPendingWorkOrderPhotos] = useState<WorkOrderPhotoFiles>({});
@@ -688,6 +707,9 @@ export function App() {
   const [calendarVisible, setCalendarVisible] = useState(true);
   const [showCompletedCalendarOrders, setShowCompletedCalendarOrders] = useState(false);
   const [showWorkOrderForm, setShowWorkOrderForm] = useState(false);
+  const [workOrderCustomerSearch, setWorkOrderCustomerSearch] = useState("");
+  const [workOrderSelectedCustomerId, setWorkOrderSelectedCustomerId] = useState("");
+  const [workOrderCustomerMatches, setWorkOrderCustomerMatches] = useState<WorkOrderCustomerMatch[]>([]);
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>([""]);
   const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [calendarEmployeeFilter, setCalendarEmployeeFilter] = useState("ALL");
@@ -749,6 +771,7 @@ export function App() {
   const vehicleTripsRequest = useRef(0);
   const absenceRequestsRequest = useRef(0);
   const adminCompaniesRequest = useRef(0);
+  const teamAnnouncementsRequest = useRef(0);
 
   useEffect(() => {
     window.localStorage.setItem("workena-page", page);
@@ -787,6 +810,7 @@ export function App() {
   const isCompanyOwner = activeMembership?.role === "OWNER";
   const isEmployeeUser = activeMembership?.role === "EMPLOYEE" || activeMembership?.is_employee === true;
   const isSalesLead = Boolean(activeMembership?.is_sales_lead);
+  const canAccessTeam = isManager || isSalesLead;
   const isInstallationLead = Boolean(activeMembership?.is_installation_lead);
   const canViewCompanyWorkOrders = isManager || isSalesLead || isInstallationLead;
   const canAssignWorkOrders = canViewCompanyWorkOrders;
@@ -794,6 +818,8 @@ export function App() {
   const attendanceBreakThresholdMs = activeMembership?.is_minor ? 4.5 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000;
   const canViewAllCustomers = isCompanyOwner || isSalesLead;
   const canAccessCustomers = canViewAllCustomers || activeMembership?.is_salesperson === true;
+  const canLookupWorkOrderCustomers = isManager || canAccessCustomers;
+  const canCreateStandaloneMeasurement = isCompanyOwner || activeMembership?.is_salesperson === true;
   const canFilterEmployeeCalendar = isCompanyOwner || isSalesLead;
   const canManageAttendance = isManager || isInstallationLead || activeMembership?.role === "ACCOUNTANT";
   const selectedEntry = entries.find((entry) => entry.id === selectedId) ?? null;
@@ -819,22 +845,33 @@ export function App() {
     session?.user.email?.split("@")[0] ??
     "Používateľ";
   const client = supabase;
+  const selectedMeasurementType = measurementTypes.find((type) => type.id === selectedMeasurementTypeId) ?? measurementTypes[0];
 
   useEffect(() => {
     if (!client || !activeCompanyId || !activeMembership?.active) {
       setMeasurementFields([]);
+      setMeasurementTypes([]);
+      setSelectedMeasurementTypeId("");
       return;
     }
     setMeasurementFields([]);
+    setMeasurementTypes([]);
+    setSelectedMeasurementTypeId("");
     let active = true;
-    void client.from("company_measurement_fields").select("fields").eq("company_id", activeCompanyId).maybeSingle()
+    void client.from("company_measurement_types")
+      .select("id, company_id, name, fields, include_email, include_phone, created_at, updated_at")
+      .eq("company_id", activeCompanyId)
+      .order("created_at", { ascending: true })
       .then(({ data, error: fieldsError }) => {
         if (!active) return;
         if (fieldsError) {
-          setError(`Parametre zameraní sa nepodarilo načítať: ${fieldsError.message}`);
+          setError(`Typy zameraní sa nepodarilo načítať: ${fieldsError.message}`);
           return;
         }
-        setMeasurementFields((data?.fields ?? []) as MeasurementField[]);
+        const types = (data ?? []) as MeasurementType[];
+        setMeasurementTypes(types);
+        setSelectedMeasurementTypeId(types[0]?.id ?? "");
+        setMeasurementFields(types[0]?.fields ?? []);
       });
     return () => { active = false; };
   }, [activeCompanyId, activeMembership?.active, client]);
@@ -1411,6 +1448,43 @@ export function App() {
     return () => { active = false; };
   }, [client, selectedMeasurementCustomerId, selectedMeasurementOrderId]);
 
+  useEffect(() => {
+    let active = true;
+    const order = workOrders.find((item) => item.id === selectedMeasurementOrderId);
+    const customer = order?.customer_id
+      ? customers.find((item) => item.id === order.customer_id)
+      : undefined;
+    if (!selectedMeasurementOrderId || !order?.customer_id || customer) {
+      setMeasurementCustomerContactLookup(null);
+      return () => { active = false; };
+    }
+    if (!client) {
+      setMeasurementCustomerContactLookup({ orderId: order.id, loading: false, details: null });
+      return () => { active = false; };
+    }
+
+    setMeasurementCustomerContactLookup({ orderId: order.id, loading: true, details: null });
+    void (async () => {
+      try {
+        const { data, error: contactError } = await client.rpc("get_work_order_customer_contact_details", {
+          p_work_order_id: order.id,
+        });
+        if (!active) return;
+        if (contactError) {
+          setError(`Kontaktné údaje zákazníka sa nepodarilo načítať: ${contactError.message}`);
+          setMeasurementCustomerContactLookup({ orderId: order.id, loading: false, details: null });
+          return;
+        }
+        setMeasurementCustomerContactLookup({ orderId: order.id, loading: false, details: data });
+      } catch (reason: unknown) {
+        if (!active) return;
+        setError(`Kontaktné údaje zákazníka sa nepodarilo načítať: ${errorText(reason)}`);
+        setMeasurementCustomerContactLookup({ orderId: order.id, loading: false, details: null });
+      }
+    })();
+    return () => { active = false; };
+  }, [client, customers, selectedMeasurementOrderId, workOrders]);
+
   const syncGoogleCalendarNow = useCallback(async () => {
     if (!client || !activeCompanyId) return;
     const { data, error: syncError } = await client.functions.invoke<{ syncedAt?: string; skipped?: boolean }>("google-calendar", {
@@ -1514,6 +1588,23 @@ export function App() {
     if (customerError) throw customerError;
     setCustomers((data ?? []) as Customer[]);
   }, [activeCompanyId, client]);
+
+  const refreshTeamAnnouncements = useCallback(async () => {
+    if (!client || !activeCompanyId || !activeMembership?.active) {
+      setTeamAnnouncements([]);
+      return;
+    }
+    const request = ++teamAnnouncementsRequest.current;
+    const { data, error: announcementsError } = await client
+      .from("team_announcements")
+      .select("id, company_id, created_by, title, body, created_at")
+      .eq("company_id", activeCompanyId)
+      .order("created_at", { ascending: false })
+      .limit(30);
+    if (request !== teamAnnouncementsRequest.current) return;
+    if (announcementsError) throw announcementsError;
+    setTeamAnnouncements((data ?? []) as TeamAnnouncement[]);
+  }, [activeCompanyId, activeMembership?.active, client]);
 
   const refreshAdminCompanies = useCallback(async () => {
     if (!client || !isPlatformAdmin) {
@@ -1640,6 +1731,39 @@ export function App() {
     }
     void refreshCustomers().catch((reason: unknown) => setError(errorText(reason)));
   }, [canAccessCustomers, canViewAllCustomers, refreshCustomers]);
+
+  useEffect(() => {
+    const query = workOrderCustomerSearch.trim();
+    if (!client || !activeCompanyId || !canLookupWorkOrderCustomers || query.length < 2) {
+      setWorkOrderCustomerMatches([]);
+      return;
+    }
+
+    let active = true;
+    const timeout = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const { data, error: searchError } = await client.rpc("search_customers_for_work_order", {
+            p_company_id: activeCompanyId,
+            p_query: query,
+          });
+          if (!active) return;
+          if (searchError) throw searchError;
+          setWorkOrderCustomerMatches((data ?? []) as WorkOrderCustomerMatch[]);
+        } catch (reason: unknown) {
+          if (active) setError(`Vyhľadávanie zákazníkov sa nepodarilo: ${errorText(reason)}`);
+        }
+      })();
+    }, 200);
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [activeCompanyId, canLookupWorkOrderCustomers, client, workOrderCustomerSearch]);
+
+  useEffect(() => {
+    void refreshTeamAnnouncements().catch((reason: unknown) => setError(errorText(reason)));
+  }, [refreshTeamAnnouncements]);
 
   useEffect(() => {
     if (!client || !session || !activeCompanyId || !activeMembership?.active || !activeMembership.is_salesperson) {
@@ -2393,8 +2517,13 @@ export function App() {
     const timeToArrange = form.get("time_to_arrange") === "on";
     const startsAt = timeToArrange ? "" : String(form.get("starts_at") ?? "");
     const endsAt = timeToArrange ? "" : String(form.get("ends_at") ?? "");
+    const customerName = workOrderCustomerSearch.trim();
     if (assigneeIds.length === 0) {
       setError("Vyberte aspoň jedného zamestnanca.");
+      return;
+    }
+    if (customerName && customerName.length < 2) {
+      setError("Meno zákazníka musí mať aspoň 2 znaky.");
       return;
     }
     if (Boolean(startsAt) !== Boolean(endsAt) || (startsAt && endsAt && endsAt <= startsAt)) {
@@ -2405,7 +2534,7 @@ export function App() {
     setError("");
     setNotice("");
     try {
-      const { error: createError } = await client.rpc("create_work_order_with_type", {
+      const { error: createError } = await client.rpc("create_work_order_with_customer", {
         p_company_id: activeCompanyId,
         p_assignee_ids: assigneeIds,
         p_title: String(form.get("title") ?? ""),
@@ -2417,19 +2546,58 @@ export function App() {
         p_starts_at: startsAt || null,
         p_ends_at: endsAt || null,
         p_time_to_arrange: timeToArrange,
-        p_customer_id: String(form.get("customer_id") ?? "") || null,
+        p_customer_id: workOrderSelectedCustomerId || null,
+        p_customer_name: customerName || null,
+        p_customer_email: String(form.get("customer_email") ?? "").trim() || null,
       });
       if (createError) {
         setError(createError.message);
         return;
       }
       await refreshWorkOrders();
+      if (canAccessCustomers) await refreshCustomers();
       formElement.reset();
       setSelectedAssigneeIds([""]);
+      setWorkOrderCustomerSearch("");
+      setWorkOrderSelectedCustomerId("");
       setShowWorkOrderForm(false);
       setNotice(isManager
-        ? "Zákazka bola priradená vybraným zamestnancom. Po prijatí sa zobrazí jej potvrdený stav."
+        ? customerName
+          ? "Zákazka bola priradená zamestnancom a prepojená so zákazníkom; nový zákazník bol pridaný do zoznamu, ak ešte neexistoval."
+          : "Zákazka bola priradená vybraným zamestnancom. Po prijatí sa zobrazí jej potvrdený stav."
         : "Zákazka bola pridaná do vášho kalendára.");
+    } catch (reason: unknown) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createTeamAnnouncement = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!client || !activeCompanyId || !session?.user.id || !canAccessTeam) return;
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const title = String(form.get("title") ?? "").trim();
+    const body = String(form.get("body") ?? "").trim();
+    if (!title || !body) {
+      setError("Vyplňte názov aj text oznamu.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { error: announcementError } = await client.from("team_announcements").insert({
+        company_id: activeCompanyId,
+        created_by: session.user.id,
+        title,
+        body,
+      });
+      if (announcementError) throw announcementError;
+      await refreshTeamAnnouncements();
+      formElement.reset();
+      setNotice("Oznam bol zverejnený v časti Čo je nové.");
     } catch (reason: unknown) {
       setError(errorText(reason));
     } finally {
@@ -2817,9 +2985,16 @@ export function App() {
       return;
     }
     const form = new FormData(event.currentTarget);
+    const fieldsForMeasurement = editingMeasurement?.custom_fields?.fields ?? measurementFields;
+    const measurementTypeForRecord = editingMeasurement
+      ? {
+        id: editingMeasurement.custom_fields?.type_id,
+        name: editingMeasurement.custom_fields?.type_name,
+      }
+      : { id: selectedMeasurementType?.id, name: selectedMeasurementType?.name };
     const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
     const action = submitter instanceof HTMLButtonElement && submitter.value === "EMAIL" ? "EMAIL" : "DOWNLOAD";
-    const customerEmail = String(form.get("customer_email") ?? "").trim();
+    const customerEmail = String(form.get("customer_email") ?? editingMeasurement?.customer_email ?? "").trim();
     if (action === "EMAIL" && !session.user.email) {
       setError("Prihlásený účet nemá nastavenú e-mailovú adresu.");
       return;
@@ -2839,7 +3014,7 @@ export function App() {
           : null;
         const values: Record<string, string | boolean> = { ...(legacyValues?.values ?? {}) };
         const windowValues = measurementWindowIndexes.map((index) => ({ ...(legacyValues?.windows?.[index] ?? {}) }));
-        for (const field of measurementFields.filter((item) => item.active)) {
+        for (const field of fieldsForMeasurement.filter((item) => item.active)) {
           if (field.scope === "measurement") {
             const value = String(form.get(`measurement_field_${field.id}`) ?? "").trim();
             if (field.type === "boolean") {
@@ -2865,12 +3040,14 @@ export function App() {
           }
         }
         const customFields: MeasurementCustomFields = {
-          configured: measurementFields.length > 0 || !editingMeasurement || editingMeasurement.custom_fields?.configured === true,
+          configured: fieldsForMeasurement.length > 0 || !editingMeasurement || editingMeasurement.custom_fields?.configured === true,
+          ...(measurementTypeForRecord.id ? { type_id: measurementTypeForRecord.id } : {}),
+          ...(measurementTypeForRecord.name ? { type_name: measurementTypeForRecord.name } : {}),
           values,
           windows: windowValues,
         };
         if (customFields.configured) {
-          customFields.fields = snapshotMeasurementFields(measurementFields, customFields, editingMeasurement?.custom_fields?.fields);
+          customFields.fields = snapshotMeasurementFields(fieldsForMeasurement, customFields, editingMeasurement?.custom_fields?.fields);
         }
         const windows = measurementWindowIndexes.map((index, row) => {
           const sizeMode: WorkOrderMeasurementWindow["size_mode"] = String(form.get(`window_size_mode_${index}`) ?? "dimensions") === "area"
@@ -2916,7 +3093,7 @@ export function App() {
           p_controls_other: controls === "OTHER" ? legacyControlsOther : "",
           p_windows: windows,
           p_customer_email: customerEmail || null,
-          p_customer_phone: String(form.get("customer_phone") ?? "").trim() || null,
+          p_customer_phone: String(form.get("customer_phone") ?? editingMeasurement?.customer_phone ?? "").trim() || null,
         };
         const { data: result, error: createError } = editingMeasurement
           ? await client.rpc("update_measurement", {
@@ -2956,7 +3133,7 @@ export function App() {
           windows,
           custom_fields: customFields,
           customer_email: customerEmail || null,
-          customer_phone: String(form.get("customer_phone") ?? "").trim() || null,
+          customer_phone: String(form.get("customer_phone") ?? editingMeasurement?.customer_phone ?? "").trim() || null,
           created_at: editingMeasurement?.created_at ?? new Date().toISOString(),
         };
         const savedMeasurement = measurement;
@@ -2997,6 +3174,10 @@ export function App() {
   };
 
   const beginMeasurementFromPicker = () => {
+    if (!selectedMeasurementType) {
+      setError("Najskôr vyberte typ zamerania.");
+      return;
+    }
     if (measurementPickerMode === "ORDER") {
       if (!measurementPickerTargetId) {
         setError("Vyberte zákazku.");
@@ -3019,11 +3200,93 @@ export function App() {
     setError("");
     setWorkOrderPopupId(null);
     setExpandedWorkOrderId(null);
+    setShowMeasurementTypeSettings(false);
     setShowMeasurementPicker(false);
   };
 
-  const saveMeasurementFieldSettings = async () => {
+  const editMeasurementTypeDraft = (typeId: string) => {
+    const type = measurementTypes.find((item) => item.id === typeId);
+    setDraftMeasurementTypeId(type?.id ?? null);
+    setDraftMeasurementTypeName(type?.name ?? "");
+    setDraftMeasurementTypeIncludesEmail(type?.include_email ?? true);
+    setDraftMeasurementTypeIncludesPhone(type?.include_phone ?? true);
+    setDraftMeasurementFields((type?.fields ?? selectedMeasurementType?.fields ?? []).map((field) => ({
+      ...field,
+      options: field.options?.map((option) => ({ ...option })),
+    })));
+  };
+
+  const saveMeasurementTypeSettings = async () => {
     if (!client || !activeCompanyId || !isCompanyOwner) return;
+    const name = draftMeasurementTypeName.trim();
+    const activeIds = draftMeasurementFields.map((field) => field.id);
+    if (!name || name.length > 120) {
+      setError("Názov typu zamerania musí mať 1 až 120 znakov.");
+      return;
+    }
+    if (new Set(activeIds).size !== activeIds.length
+      || draftMeasurementFields.some((field) => !field.label.trim()
+        || (field.type === "select" && (!field.options?.length
+          || field.options.length > 50
+          || field.options.some((option) => !option.label.trim() || option.label.length > 100 || option.value.length > 100)
+          || new Set(field.options.map((option) => option.value.trim() || option.label.trim())).size !== field.options.length)))) {
+      setError("Každé pole musí mať názov a výberové polia musia mať 1 až 50 neprázdnych, jedinečných možností.");
+      return;
+    }
+    const fields = draftMeasurementFields.map((field) => ({
+      ...field,
+      label: field.label.trim(),
+      options: field.type === "select"
+        ? field.options?.map((option) => {
+          const label = option.label.trim();
+          return { value: option.value.trim() || label, label };
+        })
+        : field.options,
+    }));
+    setMeasurementSettingsBusy(true);
+    setError("");
+    try {
+      const values = {
+        company_id: activeCompanyId,
+        name,
+        fields,
+        include_email: draftMeasurementTypeIncludesEmail,
+        include_phone: draftMeasurementTypeIncludesPhone,
+        updated_at: new Date().toISOString(),
+      };
+      const { data, error: saveError } = draftMeasurementTypeId
+        ? await client.from("company_measurement_types")
+          .update(values)
+          .eq("company_id", activeCompanyId)
+          .eq("id", draftMeasurementTypeId)
+          .select("id, company_id, name, fields, include_email, include_phone, created_at, updated_at")
+          .single()
+        : await client.from("company_measurement_types")
+          .insert(values)
+          .select("id, company_id, name, fields, include_email, include_phone, created_at, updated_at")
+          .single();
+      if (saveError) throw saveError;
+      const savedType = data as MeasurementType;
+      setMeasurementTypes((current) => current.some((type) => type.id === savedType.id)
+        ? current.map((type) => type.id === savedType.id ? savedType : type)
+        : [...current, savedType].sort((left, right) => left.created_at.localeCompare(right.created_at)));
+      setSelectedMeasurementTypeId(savedType.id);
+      setMeasurementFields(savedType.fields);
+      setDraftMeasurementTypeId(savedType.id);
+      setDraftMeasurementTypeName(savedType.name);
+      setDraftMeasurementFields(savedType.fields);
+      setDraftMeasurementTypeIncludesEmail(savedType.include_email);
+      setDraftMeasurementTypeIncludesPhone(savedType.include_phone);
+      setNotice("Typ zamerania bol uložený.");
+    } catch (reason: unknown) {
+      setError(`Typ zamerania sa nepodarilo uložiť: ${errorText(reason)}`);
+    } finally {
+      setMeasurementSettingsBusy(false);
+    }
+  };
+
+  const saveMeasurementFieldSettings = async () => {
+    if (!client || !activeCompanyId || !isCompanyOwner || !selectedMeasurementTypeId) return;
     const activeIds = draftMeasurementFields.map((field) => field.id);
     if (new Set(activeIds).size !== activeIds.length
       || draftMeasurementFields.some((field) => !field.label.trim()
@@ -3037,9 +3300,7 @@ export function App() {
     setMeasurementSettingsBusy(true);
     setError("");
     try {
-      const { error: saveError } = await client.from("company_measurement_fields").upsert({
-        company_id: activeCompanyId,
-        fields: draftMeasurementFields.map((field) => ({
+      const fields = draftMeasurementFields.map((field) => ({
           ...field,
           label: field.label.trim(),
           options: field.type === "select"
@@ -3048,22 +3309,18 @@ export function App() {
               return { value: option.value.trim() || label, label };
             })
             : field.options,
-        })),
-        updated_at: new Date().toISOString(),
-      }, { onConflict: "company_id" });
+        }));
+      const { error: saveError } = await client.from("company_measurement_types")
+        .update({ fields, updated_at: new Date().toISOString() })
+        .eq("company_id", activeCompanyId)
+        .eq("id", selectedMeasurementTypeId);
       if (saveError) throw saveError;
-      setMeasurementFields(draftMeasurementFields.map((field) => ({
-        ...field,
-        label: field.label.trim(),
-        options: field.type === "select"
-          ? field.options?.map((option) => {
-            const label = option.label.trim();
-            return { value: option.value.trim() || label, label };
-          })
-          : field.options,
-      })));
+      setMeasurementFields(fields);
+      setMeasurementTypes((current) => current.map((type) => type.id === selectedMeasurementTypeId
+        ? { ...type, fields, updated_at: new Date().toISOString() }
+        : type));
       setShowMeasurementSettings(false);
-      setNotice("Parametre zameraní boli uložené pre túto firmu.");
+      setNotice(`Parametre typu „${selectedMeasurementType?.name ?? "zamerania"}“ boli uložené.`);
     } catch (reason: unknown) {
       setError(`Parametre zameraní sa nepodarilo uložiť: ${errorText(reason)}`);
     } finally {
@@ -3079,8 +3336,9 @@ export function App() {
       }
       return;
     }
-    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId);
-    const rawDraft = window.localStorage.getItem(key);
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId);
+    const legacyKey = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId);
+    const rawDraft = window.localStorage.getItem(key) ?? window.localStorage.getItem(legacyKey);
     if (!rawDraft) {
       setMeasurementDraft(null);
       setMeasurementDraftHydrationKey(`${key}:empty`);
@@ -3107,7 +3365,7 @@ export function App() {
       setMeasurementDraftHydrationKey(`${key}:invalid`);
       setError(`Rozpracované zameranie sa nepodarilo načítať: ${errorText(reason)}`);
     }
-  }, [activeCompanyId, editingMeasurement, selectedMeasurementCustomerId, selectedMeasurementOrderId, session?.user.id]);
+  }, [activeCompanyId, editingMeasurement, selectedMeasurementCustomerId, selectedMeasurementOrderId, selectedMeasurementTypeId, session?.user.id]);
 
   const saveMeasurementDraft = (form: HTMLFormElement) => {
     if (!activeCompanyId || !session?.user.id || editingMeasurement || measurementSavedRecordId) return;
@@ -3130,7 +3388,7 @@ export function App() {
       spaceModes: Object.keys(spaceModes).length ? spaceModes : measurementSpaceModes,
       updatedAt: new Date().toISOString(),
     };
-    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId);
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId);
     try {
       window.localStorage.setItem(key, JSON.stringify(draft));
       setMeasurementDraft(draft);
@@ -3141,7 +3399,7 @@ export function App() {
 
   const clearMeasurementDraft = () => {
     if (!activeCompanyId || !session?.user.id) return;
-    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId);
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId);
     window.localStorage.removeItem(key);
     setMeasurementDraft(null);
   };
@@ -3156,6 +3414,52 @@ export function App() {
       active: true,
     }]);
   };
+
+  const renderMeasurementFieldEditor = (title: string, saveType: boolean, onCancel: () => void) => (
+    <section className="measurement-settings panel">
+      <div className="section-title-row"><div><h3>{title}</h3><p>Vypnuté polia zostanú v starších záznamoch daného typu.</p></div></div>
+      {draftMeasurementFields.map((field, index) => {
+        const updateField = (patch: Partial<MeasurementField>) => setDraftMeasurementFields((current) => current.map((item, row) => row === index ? { ...item, ...patch } : item));
+        return <div className="measurement-setting-row" key={field.id}>
+          <label className="field"><span>Názov poľa</span><input value={field.label} maxLength={80} onChange={(event) => updateField({ label: event.target.value })} /></label>
+          <label className="field"><span>Typ poľa</span><select value={field.type} onChange={(event) => updateField({
+            type: event.target.value as MeasurementField["type"],
+            ...(event.target.value === "select" && !field.options?.length ? { options: [{ value: "", label: "" }] } : {}),
+          })}>
+            <option value="text">Text</option><option value="number">Číslo</option><option value="select">Výber</option><option value="boolean">Áno / nie</option>
+          </select></label>
+          <label className="field"><span>Umiestnenie</span><select value={field.scope} onChange={(event) => updateField({ scope: event.target.value as MeasurementField["scope"] })}>
+            <option value="measurement">Celé zameranie</option><option value="window">Priestor</option>
+          </select></label>
+          <label className="permission-toggle"><input type="checkbox" checked={field.required} onChange={(event) => updateField({ required: event.target.checked })} /> Povinné</label>
+          <label className="permission-toggle"><input type="checkbox" checked={field.active} onChange={(event) => updateField({ active: event.target.checked })} /> Zobrazovať</label>
+          {field.type === "select" && <div className="measurement-setting-options">
+            <span className="measurement-setting-options-title">Možnosti výberu</span>
+            {(field.options ?? []).map((option, optionIndex) => <div className="measurement-setting-option" key={`${field.id}-${optionIndex}`}>
+              <label className="field"><span>Možnosť {optionIndex + 1}</span><input value={option.label} maxLength={100} onChange={(event) => {
+                const label = event.target.value;
+                updateField({ options: (field.options ?? []).map((item, row) => row === optionIndex
+                  ? { ...item, value: !item.value || item.value === item.label ? label : item.value, label }
+                  : item) });
+              }} /></label>
+              <button type="button" className="button button-quiet button-small" aria-label={`Odstrániť možnosť ${optionIndex + 1}`} disabled={(field.options?.length ?? 0) <= 1} onClick={() => updateField({
+                options: (field.options ?? []).filter((_, row) => row !== optionIndex),
+              })}>Odstrániť</button>
+            </div>)}
+            <button type="button" className="button button-outline button-small measurement-setting-add-option" disabled={(field.options?.length ?? 0) >= 50} onClick={() => updateField({
+              options: [...(field.options ?? []), { value: "", label: "" }],
+            })}><Plus size={14} /> Pridať ďalšiu možnosť</button>
+          </div>}
+        </div>;
+      })}
+      <div className="form-actions">
+        <button type="button" className="button button-outline button-small" disabled={measurementSettingsBusy || draftMeasurementFields.length >= 30} onClick={addMeasurementField}><Plus size={14} /> Pridať parameter</button>
+        <button type="button" className="button button-quiet" disabled={measurementSettingsBusy} onClick={onCancel}>Zrušiť</button>
+        <button type="button" className="button button-primary button-small" disabled={measurementSettingsBusy} onClick={() => void (saveType ? saveMeasurementTypeSettings() : saveMeasurementFieldSettings())}>{measurementSettingsBusy ? "Ukladám…" : saveType ? "Uložiť typ a parametre" : "Uložiť parametre"}</button>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </section>
+  );
 
   const completeWorkOrder = async (order: WorkOrder) => {
     if (!client) return;
@@ -5308,7 +5612,11 @@ export function App() {
         <header className="dashboard-title-row">
           <div><span className="eyebrow">{isMeasurementsPage ? "SAMOSTATNÁ EVIDENCIA" : "PRÁCA V TERÉNE"}</span><h1>{isMeasurementsPage ? "Zamerania" : "Zákazky"}</h1><p>{isMeasurementsPage ? "Technické zamerania zákaziek a samostatné zamerania zákazníkov." : "Priraďovanie, termíny a priebeh práce na jednotlivých zákazkách."}</p></div>
           <div className="calendar-heading-actions">
-            {!isMeasurementsPage && <button className="button button-primary" onClick={() => setShowWorkOrderForm(true)}><Plus size={16} /> Nová zákazka</button>}
+            {!isMeasurementsPage && <button className="button button-primary" onClick={() => {
+              setWorkOrderCustomerSearch("");
+              setWorkOrderSelectedCustomerId("");
+              setShowWorkOrderForm(true);
+            }}><Plus size={16} /> Nová zákazka</button>}
           </div>
         </header>
         {showMeasurementPicker && <div className="modal-backdrop" onMouseDown={(event) => {
@@ -5317,7 +5625,47 @@ export function App() {
           <section className="panel work-order-create-panel work-order-create-modal measurement-picker" role="dialog" aria-modal="true" aria-labelledby="new-measurement-title">
             <div className="modal-heading"><div><span className="eyebrow">ZAMERANIE</span><h2 id="new-measurement-title">Nové zameranie</h2><p>Priraďte záznam k existujúcej zákazke alebo ho uložte samostatne k zákazníkovi.</p></div><button type="button" className="logout-button" aria-label="Zavrieť výber" onClick={() => setShowMeasurementPicker(false)}><X size={18} /></button></div>
             <div className="form-stack">
-              <label>Priradenie
+              <label className="field"><span>1. Typ merania</span>
+                <select value={selectedMeasurementType?.id ?? ""} onChange={(event) => {
+                  const type = measurementTypes.find((item) => item.id === event.target.value);
+                  setSelectedMeasurementTypeId(type?.id ?? "");
+                  setMeasurementFields(type?.fields ?? []);
+                  setError("");
+                }}>
+                  <option value="">Vyberte typ merania</option>
+                  {measurementTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
+                </select>
+              </label>
+              {isCompanyOwner && <div className="measurement-type-tools">
+                <button type="button" className="button button-outline button-small" disabled={measurementSettingsBusy} onClick={() => {
+                  if (!showMeasurementTypeSettings) editMeasurementTypeDraft(selectedMeasurementType?.id ?? "");
+                  setShowMeasurementTypeSettings((current) => !current);
+                  setError("");
+                }}><Settings size={14} /> {showMeasurementTypeSettings ? "Skryť správu typov" : "Spravovať typy merania"}</button>
+                {showMeasurementTypeSettings && <section className="measurement-type-manager">
+                  <div className="section-title-row"><div><h3>Typy merania</h3><p>Vytvorte typ a nastavte polia, ktoré sa majú merať, vrátane polí pre jednotlivé priestory.</p></div></div>
+                  <div className="form-grid">
+                    <label className="field"><span>Typ na úpravu</span><select value={draftMeasurementTypeId ?? ""} onChange={(event) => editMeasurementTypeDraft(event.target.value)}>
+                      <option value="">Nový typ</option>
+                      {measurementTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
+                    </select></label>
+                    <label className="field"><span>Názov typu</span><input value={draftMeasurementTypeName} maxLength={120} onChange={(event) => setDraftMeasurementTypeName(event.target.value)} placeholder="napr. Vonkajšie žalúzie" /></label>
+                  </div>
+                  <div className="measurement-type-contact-options">
+                    <label className="permission-toggle"><input type="checkbox" checked={draftMeasurementTypeIncludesEmail} onChange={(event) => setDraftMeasurementTypeIncludesEmail(event.target.checked)} /> Pridávať e-mail zákazníka</label>
+                    <label className="permission-toggle"><input type="checkbox" checked={draftMeasurementTypeIncludesPhone} onChange={(event) => setDraftMeasurementTypeIncludesPhone(event.target.checked)} /> Pridávať telefón zákazníka</label>
+                  </div>
+                  <div className="form-actions">
+                    <button type="button" className="button button-outline button-small" disabled={measurementSettingsBusy} onClick={() => editMeasurementTypeDraft("")}><Plus size={14} /> Nový typ merania</button>
+                  </div>
+                  {renderMeasurementFieldEditor(
+                    `Parametre typu ${draftMeasurementTypeName.trim() || "zamerania"}`,
+                    true,
+                    () => setShowMeasurementTypeSettings(false),
+                  )}
+                </section>}
+              </div>}
+              <label className="field"><span>2. Priradiť k</span>
                 <select value={measurementPickerMode} onChange={(event) => {
                   const mode = event.target.value as "ORDER" | "CUSTOMER";
                   setMeasurementPickerMode(mode);
@@ -5325,23 +5673,23 @@ export function App() {
                   setError("");
                 }}>
                   <option value="ORDER">K existujúcej zákazke</option>
-                  {canAccessCustomers && <option value="CUSTOMER">Samostatne k zákazníkovi</option>}
+                  {canCreateStandaloneMeasurement && <option value="CUSTOMER">Samostatne k zákazníkovi</option>}
                 </select>
               </label>
-              {measurementPickerMode === "ORDER" ? <label>Zákazka
+              {measurementPickerMode === "ORDER" ? <label className="field"><span>Zákazka</span>
                 <select value={measurementPickerTargetId} onChange={(event) => setMeasurementPickerTargetId(event.target.value)}>
                   <option value="">Vyberte zákazku</option>
                   {measurementOrders.map((order) => <option key={order.id} value={order.id}>{order.title} — {order.customer_name || order.address}</option>)}
                 </select>
-              </label> : <label>Zákazník
+              </label> : <label className="field"><span>Zákazník</span>
                 <select value={measurementPickerTargetId} onChange={(event) => setMeasurementPickerTargetId(event.target.value)}>
                   <option value="">Vyberte zákazníka</option>
                   {customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name}</option>)}
                 </select>
               </label>}
-              {measurementPickerMode === "ORDER" && measurementOrders.length === 0 && <p className="muted">Nemáte dostupnú aktívnu zákazku.{canAccessCustomers ? " Zameranie môžete vytvoriť samostatne pri zákazníkovi." : ""}</p>}
+              {measurementPickerMode === "ORDER" && measurementOrders.length === 0 && <p className="muted">Nemáte dostupnú aktívnu zákazku.{canCreateStandaloneMeasurement ? " Zameranie môžete vytvoriť samostatne pri zákazníkovi." : ""}</p>}
               {measurementPickerMode === "CUSTOMER" && customers.length === 0 && <p className="muted">Najskôr pridajte zákazníka, ku ktorému sa má zameranie uložiť.</p>}
-              <div className="form-actions"><button type="button" className="button button-secondary" onClick={() => setShowMeasurementPicker(false)}>Zrušiť</button><button type="button" className="button button-primary" onClick={beginMeasurementFromPicker}>Pokračovať</button></div>
+              <div className="form-actions"><button type="button" className="button button-secondary" onClick={() => setShowMeasurementPicker(false)}>Zrušiť</button><button type="button" className="button button-primary" disabled={!selectedMeasurementType || !measurementPickerTargetId} onClick={beginMeasurementFromPicker}>Pokračovať</button></div>
             </div>
           </section>
         </div>}
@@ -5356,7 +5704,36 @@ export function App() {
               <div className="form-grid">
                 <label className="field"><span>Názov zákazky</span><input name="title" minLength={2} maxLength={140} placeholder="napr. Elektroinštalácia rodinného domu" required /></label>
                 <label className="field"><span>Typ zákazky</span><select name="work_type" defaultValue="INSTALLATION"><option value="MEASUREMENT">Zameranie</option><option value="INSTALLATION">Montáž</option><option value="REPAIR">Oprava</option><option value="OTHER">Iné</option></select></label>
-                {canAccessCustomers && <label className="field"><span>Zákazník <small>voliteľné</small></span><select name="customer_id" defaultValue=""><option value="">Bez zákazníka</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name}</option>)}</select></label>}
+                {canLookupWorkOrderCustomers && <div className="field customer-lookup-field">
+                  <label className="field" htmlFor="work-order-customer-search"><span>Zákazník <small>voliteľné</small></span><input
+                      id="work-order-customer-search"
+                      name="customer_name"
+                      type="search"
+                      autoComplete="off"
+                      value={workOrderCustomerSearch}
+                      onChange={(event) => {
+                        setWorkOrderCustomerSearch(event.target.value);
+                        setWorkOrderSelectedCustomerId("");
+                      }}
+                      placeholder="Vyhľadajte zákazníka alebo zadajte nové meno"
+                      aria-controls="work-order-customer-options"
+                    /></label>
+                  {workOrderCustomerSearch.trim() && <div className="customer-lookup-options" id="work-order-customer-options" role="listbox" aria-label="Nájdení zákazníci">
+                    {workOrderCustomerMatches.map((customer) => <button
+                      type="button"
+                      role="option"
+                      aria-selected={workOrderSelectedCustomerId === customer.id}
+                      key={customer.id}
+                      onClick={() => {
+                        setWorkOrderSelectedCustomerId(customer.id);
+                        setWorkOrderCustomerSearch(customer.full_name);
+                      }}
+                    ><strong>{customer.full_name}</strong><small>{customer.location}</small></button>)}
+                    {workOrderCustomerMatches.length === 0 && <p className="muted">Nový zákazník sa uloží do zoznamu spolu so zákazkou.</p>}
+                  </div>}
+                  {workOrderSelectedCustomerId && <small className="customer-lookup-selected">Priradený existujúci zákazník</small>}
+                  {!workOrderSelectedCustomerId && <small className="customer-lookup-help">Vyberte existujúceho zákazníka z návrhov alebo zadajte nové meno.</small>}
+                </div>}
                 {canAssignWorkOrders && <div className="field">
                   <span>Priradiť zamestnancom</span>
                   <div className="assignee-picker">
@@ -5376,6 +5753,7 @@ export function App() {
                 <label className="field"><span>Čas do <small>voliteľné</small></span><input type="time" name="ends_at" /></label>
                 <label className="permission-toggle"><input type="checkbox" name="time_to_arrange" /> Čas treba dohodnúť</label>
                 <label className="field"><span>Telefón <small>voliteľné</small></span><input type="tel" name="contact_phone" maxLength={40} placeholder="+421 900 000 000" /></label>
+                {canLookupWorkOrderCustomers && !workOrderSelectedCustomerId && <label className="field"><span>E-mail zákazníka <small>voliteľný pri novom zákazníkovi</small></span><input type="email" name="customer_email" maxLength={254} placeholder="zakaznik@email.sk" /></label>}
               </div>
               <label className="field"><span>Opis práce</span><textarea name="description" rows={4} minLength={2} maxLength={4000} placeholder="Rozsah prác, dôležité pokyny a informácie…" required /></label>
               {error && <p className="form-error" role="alert">{error}</p>}
@@ -5390,6 +5768,8 @@ export function App() {
               <button type="button" className="button button-primary" onClick={() => {
                 setMeasurementPickerMode("ORDER");
                 setMeasurementPickerTargetId("");
+                setShowMeasurementTypeSettings(false);
+                setError("");
                 setShowMeasurementPicker(true);
               }}><Ruler size={16} /> Nové zameranie</button>
             </div>
@@ -5787,6 +6167,17 @@ export function App() {
             ? editingMeasurement.custom_fields
             : measurementLegacyValues(editingMeasurement)
           : null;
+        const fieldsForMeasurement = editingCustomFields?.fields ?? measurementFields;
+        const measurementTypeForForm = editingMeasurement?.custom_fields?.type_id
+          ? measurementTypes.find((type) => type.id === editingMeasurement.custom_fields?.type_id)
+          : selectedMeasurementType;
+        const contactDetails = measurementCustomer?.contact_details
+          ?? (measurementCustomerContactLookup && measurementCustomerContactLookup.orderId === order?.id ? measurementCustomerContactLookup.details : null);
+        const customerContacts = contactDetails ? getCustomerContacts(contactDetails) : { emails: [], phones: [] };
+        const measurementCustomerContactsLoading = Boolean(order?.customer_id && !measurementCustomer
+          && (measurementCustomerContactLookup?.orderId !== order.id || measurementCustomerContactLookup.loading));
+        const includeCustomerEmail = measurementTypeForForm?.include_email !== false || Boolean(editingMeasurement?.customer_email);
+        const includeCustomerPhone = measurementTypeForForm?.include_phone !== false || Boolean(editingMeasurement?.customer_phone);
         const closeMeasurementModal = () => {
           setSelectedMeasurementOrderId(null);
           setSelectedMeasurementCustomerId(null);
@@ -5797,7 +6188,7 @@ export function App() {
         }}>
           <section className="panel measurement-modal" role="dialog" aria-modal="true" aria-labelledby="measurement-title">
             <div className="modal-heading">
-              <div><span className="eyebrow">{order ? "ZÁKAZKA · ZAMERANIA" : "ZÁKAZNÍK · ZAMERANIA"}</span><h2 id="measurement-title">{measurementCustomer?.full_name || order?.customer_name || order?.title || "Zameranie"}</h2><p>{order ? (measurementCustomer?.full_name ? order.title : order.address) : "Samostatné zameranie zákazníka"}</p></div>
+              <div><span className="eyebrow">{order ? "ZÁKAZKA · ZAMERANIA" : "ZÁKAZNÍK · ZAMERANIA"}</span><h2 id="measurement-title">{measurementCustomer?.full_name || order?.customer_name || order?.title || "Zameranie"}</h2><p>{order ? (measurementCustomer?.full_name ? order.title : order.address) : "Samostatné zameranie zákazníka"}</p><small className="measurement-type-badge">Typ: {editingMeasurement?.custom_fields?.type_name ?? measurementTypeForForm?.name ?? "Základné zameranie"}</small></div>
               <button type="button" className="logout-button" aria-label="Zavrieť zamerania" disabled={busy} onClick={closeMeasurementModal}><X size={18} /></button>
             </div>
             {isCompanyOwner && <div className="measurement-settings-toggle">
@@ -5807,49 +6198,11 @@ export function App() {
                 setError("");
               }}><Settings size={14} /> {showMeasurementSettings ? "Skryť nastavenia" : "Nastavenia parametrov"}</button>
             </div>}
-            {showMeasurementSettings && isCompanyOwner && <section className="measurement-settings panel">
-              <div className="section-title-row"><div><h3>Parametre zamerania</h3><p>Vlastné polia tejto firmy; vypnuté polia zostanú v starších záznamoch.</p></div></div>
-              {draftMeasurementFields.map((field, index) => {
-                const updateField = (patch: Partial<MeasurementField>) => setDraftMeasurementFields((current) => current.map((item, row) => row === index ? { ...item, ...patch } : item));
-                return <div className="measurement-setting-row" key={field.id}>
-                  <label className="field"><span>Názov poľa</span><input value={field.label} maxLength={80} onChange={(event) => updateField({ label: event.target.value })} /></label>
-                  <label className="field"><span>Typ poľa</span><select value={field.type} onChange={(event) => updateField({
-                    type: event.target.value as MeasurementField["type"],
-                    ...(event.target.value === "select" && !field.options?.length ? { options: [{ value: "", label: "" }] } : {}),
-                  })}>
-                    <option value="text">Text</option><option value="number">Číslo</option><option value="select">Výber</option><option value="boolean">Áno / nie</option>
-                  </select></label>
-                  <label className="field"><span>Umiestnenie</span><select value={field.scope} onChange={(event) => updateField({ scope: event.target.value as MeasurementField["scope"] })}>
-                    <option value="measurement">Celé zameranie</option><option value="window">Priestor</option>
-                  </select></label>
-                  <label className="permission-toggle"><input type="checkbox" checked={field.required} onChange={(event) => updateField({ required: event.target.checked })} /> Povinné</label>
-                  <label className="permission-toggle"><input type="checkbox" checked={field.active} onChange={(event) => updateField({ active: event.target.checked })} /> Zobrazovať</label>
-                  {field.type === "select" && <div className="measurement-setting-options">
-                    <span className="measurement-setting-options-title">Možnosti výberu</span>
-                    {(field.options ?? []).map((option, optionIndex) => <div className="measurement-setting-option" key={`${field.id}-${optionIndex}`}>
-                      <label className="field"><span>Možnosť {optionIndex + 1}</span><input value={option.label} maxLength={100} onChange={(event) => {
-                        const label = event.target.value;
-                        updateField({ options: (field.options ?? []).map((item, row) => row === optionIndex
-                          ? { ...item, value: !item.value || item.value === item.label ? label : item.value, label }
-                          : item) });
-                      }} /></label>
-                      <button type="button" className="button button-quiet button-small" aria-label={`Odstrániť možnosť ${optionIndex + 1}`} disabled={(field.options?.length ?? 0) <= 1} onClick={() => updateField({
-                        options: (field.options ?? []).filter((_, row) => row !== optionIndex),
-                      })}>Odstrániť</button>
-                    </div>)}
-                    <button type="button" className="button button-outline button-small measurement-setting-add-option" disabled={(field.options?.length ?? 0) >= 50} onClick={() => updateField({
-                      options: [...(field.options ?? []), { value: "", label: "" }],
-                    })}><Plus size={14} /> Pridať ďalšiu možnosť</button>
-                  </div>}
-                </div>;
-              })}
-              <div className="form-actions">
-                <button type="button" className="button button-outline button-small" disabled={measurementSettingsBusy || draftMeasurementFields.length >= 30} onClick={addMeasurementField}><Plus size={14} /> Pridať parameter</button>
-                <button type="button" className="button button-quiet" disabled={measurementSettingsBusy} onClick={() => setShowMeasurementSettings(false)}>Zrušiť</button>
-                <button type="button" className="button button-primary button-small" disabled={measurementSettingsBusy} onClick={() => void saveMeasurementFieldSettings()}>{measurementSettingsBusy ? "Ukladám…" : "Uložiť parametre"}</button>
-              </div>
-              {error && <p className="form-error" role="alert">{error}</p>}
-            </section>}
+            {showMeasurementSettings && isCompanyOwner && renderMeasurementFieldEditor(
+              `Parametre typu ${selectedMeasurementType?.name ?? "zamerania"}`,
+              false,
+              () => setShowMeasurementSettings(false),
+            )}
             <section className="measurement-records">
               <div className="section-title-row"><div><h3>Uložené zamerania</h3><p>{order ? "Záznamy zostávajú uložené pri tejto zákazke." : "Záznamy zostávajú uložené pri tomto zákazníkovi."}</p></div><span className="count-pill">{workOrderMeasurements.length}</span></div>
               {measurementLoading
@@ -5857,7 +6210,7 @@ export function App() {
                 : workOrderMeasurements.length === 0
                   ? <p className="muted">{order ? "K tejto zákazke ešte nie je uložené žiadne zameranie." : "K tomuto zákazníkovi ešte nie je uložené žiadne zameranie."}</p>
                   : <div className="measurement-record-list">{workOrderMeasurements.map((measurement) => <article className="measurement-record" key={measurement.id}>
-                    <div className="measurement-record-heading"><strong>{measurement.custom_fields?.configured
+                    <div className="measurement-record-heading"><strong>{measurement.custom_fields?.type_name && <span className="measurement-record-type">{measurement.custom_fields.type_name} · </span>}{measurement.custom_fields?.configured
                       ? (measurement.custom_fields?.fields ?? measurementFields).filter((field) => field.scope === "measurement" && measurement.custom_fields?.values?.[field.id] !== undefined)
                         .map((field) => `${field.label}: ${measurementFieldValueLabel(field, measurement.custom_fields?.values?.[field.id])}`).join(" · ") || "Záznam zo zamerania"
                       : `${MEASUREMENT_CONTROL_LABELS[measurement.control_type]} · ${measurement.color}`}</strong><small>{dateLabel(measurement.created_at)}</small></div>
@@ -5879,11 +6232,13 @@ export function App() {
                     </div>
                   </article>)}</div>}
             </section>
-            <form key={`${editingMeasurement?.id ?? "new"}:${measurementDraftHydrationKey}`} className="measurement-form form-stack" onChange={(event) => saveMeasurementDraft(event.currentTarget)} onSubmit={(event) => void saveWorkOrderMeasurement(event, order, measurementCustomer)}>
+            {measurementCustomerContactsLoading
+              ? <p className="muted">Načítavam kontaktné údaje zákazníka…</p>
+              : <form key={`${editingMeasurement?.id ?? "new"}:${measurementDraftHydrationKey}`} className="measurement-form form-stack" onChange={(event) => saveMeasurementDraft(event.currentTarget)} onSubmit={(event) => void saveWorkOrderMeasurement(event, order, measurementCustomer)}>
               <div className="section-title-row"><div><h3>{measurementSavedRecordId ? "Záznam je uložený" : editingMeasurement ? "Upraviť zameranie" : "Nové zameranie"}</h3><p>{measurementSavedRecordId ? "Údaje sú uložené. Môžete zopakovať odoslanie alebo stiahnuť súbor." : order?.status === "DONE" ? "Záznamy dokončenej zákazky možno stiahnuť, ale nie upravovať." : "Vyplňte technické údaje a rozmery jednotlivých priestorov. Rozpracované údaje sa automaticky ukladajú do tohto zariadenia."}</p></div></div>
               <fieldset className="measurement-fieldset" disabled={busy || measurementLoading || Boolean(measurementSavedRecordId)}>
                 <div className="form-grid">
-                  {measurementFields.filter((field) => field.active && field.scope === "measurement").map((field) => {
+                  {fieldsForMeasurement.filter((field) => field.active && field.scope === "measurement").map((field) => {
                     const value = editingCustomFields?.values?.[field.id];
                     return <label className="field" key={field.id}><span>{field.label}{field.required && " *"}</span>
                       {field.type === "select" || field.type === "boolean"
@@ -5923,7 +6278,7 @@ export function App() {
                           <label className="field"><span>Šírka (mm)</span><input type="number" inputMode="numeric" name={`window_width_${index}`} min="1" max="99999" step="1" defaultValue={measurementDraft?.values[`window_width_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.width ?? "")} required /></label>
                           <label className="field"><span>Výška (mm)</span><input type="number" inputMode="numeric" name={`window_height_${index}`} min="1" max="99999" step="1" defaultValue={measurementDraft?.values[`window_height_${index}`] ?? (editingMeasurement?.windows[index]?.size_mode === "area" ? "" : editingMeasurement?.windows[index]?.height ?? "")} required /></label>
                         </>}
-                      {measurementFields.filter((field) => field.active && field.scope === "window").map((field) => {
+                      {fieldsForMeasurement.filter((field) => field.active && field.scope === "window").map((field) => {
                         const value = editingCustomFields?.windows?.[index]?.[field.id]
                           ?? (field.id === "guide_type" ? editingMeasurement?.windows[index]?.guide_type : undefined);
                         return <label className="field" key={field.id}><span>{field.label}{field.required && " *"}</span>
@@ -5947,10 +6302,10 @@ export function App() {
                   </div>)}
                 </div>
               </fieldset>
-              <div className="form-grid">
-                <label className="field"><span>Email zákazníka <small>voliteľný kontakt v zázname</small></span><input type="email" name="customer_email" maxLength={254} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={measurementDraft?.values.customer_email ?? (editingMeasurement ? editingMeasurement.customer_email ?? "" : measurementCustomer?.contact_details.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] ?? "")} placeholder="zakaznik@email.sk" /></label>
-                <label className="field"><span>Telefón <small>voliteľný</small></span><input type="tel" name="customer_phone" maxLength={40} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={measurementDraft?.values.customer_phone ?? (editingMeasurement ? editingMeasurement.customer_phone ?? "" : order?.contact_phone ?? "")} placeholder="+421 900 000 000" /></label>
-              </div>
+              {(includeCustomerEmail || includeCustomerPhone) && <div className="form-grid">
+                {includeCustomerEmail && <label className="field"><span>Email zákazníka <small>voliteľný</small></span><input type="email" name="customer_email" maxLength={254} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={measurementDraft?.values.customer_email ?? (editingMeasurement ? editingMeasurement.customer_email ?? "" : customerContacts.emails[0] ?? "")} placeholder="zakaznik@email.sk" /></label>}
+                {includeCustomerPhone && <label className="field"><span>Telefón <small>voliteľný</small></span><input type="tel" name="customer_phone" maxLength={40} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={measurementDraft?.values.customer_phone ?? (editingMeasurement ? editingMeasurement.customer_phone ?? "" : customerContacts.phones[0] ?? order?.contact_phone ?? "")} placeholder="+421 900 000 000" /></label>}
+              </div>}
               {error && <p className="form-error" role="alert">{error}</p>}
               <div className="form-actions">
                 <button type="button" className="button button-quiet" disabled={busy} onClick={closeMeasurementModal}>Zavrieť</button>
@@ -5962,7 +6317,7 @@ export function App() {
                 <button className="button button-outline" name="measurement_action" value="DOWNLOAD" disabled={busy || measurementLoading || order?.status === "DONE" && !measurementSavedRecordId}>{busy ? "Ukladám…" : measurementSavedRecordId ? "Stiahnuť uložený záznam" : "Uložiť a stiahnuť HTML"}</button>
                 <button className="button button-primary button-small" name="measurement_action" value="EMAIL" disabled={busy || measurementLoading || order?.status === "DONE" && !measurementSavedRecordId}>{busy ? "Ukladám…" : measurementSavedRecordId ? "Znova poslať na môj email" : "Uložiť a poslať na môj email"}</button>
               </div>
-            </form>
+            </form>}
           </section>
         </div>;
       })()}
@@ -6449,11 +6804,34 @@ export function App() {
     </section>
   );
 
+  const renderDashboardAnnouncements = () => <section className="panel assignment-notice-panel team-announcement-dashboard">
+    <div className="panel-heading"><div><h2><Megaphone size={17} /> Čo je nové?</h2><p>Oznamy a dôležité informácie pre tím.</p></div><span className="count-pill">{teamAnnouncements.length} oznamov</span></div>
+    {teamAnnouncements.length > 0
+      ? <div className="team-announcement-list">{teamAnnouncements.map((announcement) => <article className="team-announcement" key={announcement.id}>
+        <div className="team-announcement-heading"><strong>{announcement.title}</strong><small>{dateLabel(announcement.created_at)}</small></div>
+        <p>{announcement.body}</p>
+      </article>)}</div>
+      : <p className="assignment-notice-empty">Momentálne nie sú žiadne nové oznamy.</p>}
+  </section>;
+
   const renderTeam = () => (
     <section className="content-page">
-      <header className="dashboard-title-row"><div><span className="eyebrow">FIREMNÝ PRIESTOR</span><h1>Tím</h1><p>Správa členov a ich prístupu k údajom firmy.</p></div></header>
+      <header className="dashboard-title-row"><div><span className="eyebrow">FIREMNÝ PRIESTOR</span><h1>Tím</h1><p>{isManager ? "Správa členov a ich prístupu k údajom firmy." : "Členovia tímu a oznamy pre obchodný tím."}</p></div></header>
       <div className="team-layout">
         {renderCompanyJoinRequests()}
+        {canAccessTeam && <section className="panel team-announcements-panel">
+          <div className="panel-heading"><div><h2><Megaphone size={17} /> Oznamy tímu</h2><p>Oznamy sa zobrazia všetkým členom v časti Čo je nové.</p></div><span className="count-pill">{teamAnnouncements.length} oznamov</span></div>
+          <form className="team-announcement-form" onSubmit={(event) => void createTeamAnnouncement(event)}>
+            <label className="field"><span>Názov oznamu</span><input name="title" maxLength={160} placeholder="napr. Zmena pracovného času" required /></label>
+            <label className="field"><span>Informácia pre tím</span><textarea name="body" rows={3} maxLength={4000} placeholder="Napíšte oznam alebo dôležitú informáciu…" required /></label>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <div className="form-actions"><button className="button button-primary" disabled={busy}>{busy ? "Zverejňujem…" : "Zverejniť oznam"}</button></div>
+          </form>
+          {teamAnnouncements.length > 0 && <div className="team-announcement-list">{teamAnnouncements.map((announcement) => <article className="team-announcement" key={announcement.id}>
+            <div className="team-announcement-heading"><strong>{announcement.title}</strong><small>{dateLabel(announcement.created_at)}</small></div>
+            <p>{announcement.body}</p>
+          </article>)}</div>}
+        </section>}
         <section className="panel team-panel">
           <div className="panel-heading"><div><h2><Users size={17} /> Členovia tímu</h2><p>Prístup majú iba aktívni členovia firmy.</p></div><span className="count-pill">{roster.filter((member) => member.active).length} členov</span></div>
           <div className="member-list">{roster.filter((member) => member.active).map((member) => <div className="member-row" key={member.id}>
@@ -6570,7 +6948,7 @@ export function App() {
           {canAccessCustomers && <button className={`nav-link ${page === "customers" ? "active" : ""}`} onClick={() => { setPage("customers"); setError(""); setNotice(""); }}><Users size={18} /> Zákazníci</button>}
           <button className={`nav-link ${page === "trips" ? "active" : ""}`} onClick={() => { setPage("trips"); setError(""); setTripNotice(""); }}><MapPin size={18} /> Výkaz jázd</button>
           {canManageAttendance && <button className={`nav-link ${page === "reports" ? "active" : ""}`} onClick={() => { setPage("reports"); setError(""); }}><Download size={18} /> Exporty a reporty</button>}
-          {isManager && <button className={`nav-link ${page === "team" ? "active" : ""}`} onClick={() => setPage("team")}><Users size={18} /> Tím</button>}
+          {canAccessTeam && <button className={`nav-link ${page === "team" ? "active" : ""}`} onClick={() => setPage("team")}><Users size={18} /> Tím</button>}
           {isManager && <button className={`nav-link ${page === "history" ? "active" : ""}`} onClick={() => setPage("history")}><History size={18} /> História</button>}
           <button className={`nav-link ${page === "profile" ? "active" : ""}`} onClick={() => setPage("profile")}><Pencil size={18} /> Môj profil</button>
           {isPlatformAdmin && <button className={`nav-link ${page === "admin" ? "active" : ""}`} onClick={() => { setPage("admin"); setAdminError(""); setAdminNotice(""); }}><Building2 size={18} /> Administrácia</button>}
@@ -6638,7 +7016,7 @@ export function App() {
                 <button className="button button-primary" disabled={busy}>{busy ? "Vytváram…" : "Vytvoriť firmu"}</button>
               </form>
             </section>
-          ) : page === "attendance" ? renderAttendance() : page === "workOrders" || page === "measurements" ? renderWorkOrders() : page === "customers" && canAccessCustomers ? renderCustomers() : page === "trips" ? renderTrips() : page === "reports" && canManageAttendance ? renderReports() : page === "team" ? renderTeam() : page === "history" && isManager ? renderHistory() : page === "profile" ? renderProfile() : (
+          ) : page === "attendance" ? renderAttendance() : page === "workOrders" || page === "measurements" ? renderWorkOrders() : page === "customers" && canAccessCustomers ? renderCustomers() : page === "trips" ? renderTrips() : page === "reports" && canManageAttendance ? renderReports() : page === "team" && canAccessTeam ? renderTeam() : page === "history" && isManager ? renderHistory() : page === "profile" ? renderProfile() : (
             <div className="content-page">
               <header className="dashboard-title-row"><div><span className="eyebrow">PREHĽAD PRÁCE</span><h1>Dobrý deň, {profileName.split(" ")[0]}</h1><p>Tu je prehľad práce vo firme {activeMembership.company.name}.</p></div>{isEmployeeUser && <button className="button button-primary" onClick={() => { setEditingEntry(null); setPendingPhotos([]); setError(""); setShowEntryForm(true); }}><Plus size={16} /> Nový záznam</button>}</header>
               {renderCompanyJoinRequests()}
@@ -6710,6 +7088,7 @@ export function App() {
                   </section>
                 </div>;
               })()}
+              {renderDashboardAnnouncements()}
               {isEmployeeUser && (() => {
                 const pendingOrders = workOrders.filter((order) => {
                   if (order.status === "DONE") return false;
@@ -6721,7 +7100,7 @@ export function App() {
                   .sort((a, b) => a.due_date.localeCompare(b.due_date)
                     || (a.starts_at ?? "99:99").localeCompare(b.starts_at ?? "99:99"));
                 return <section className="panel assignment-notice-panel">
-                  <div className="panel-heading"><div><h2><ClipboardList size={17} /> Čo je nové?</h2><p>Nové zákazky čakajú na vaše rozhodnutie.</p></div><span className="count-pill">{pendingOrders.length} nových</span></div>
+                  <div className="panel-heading"><div><h2><ClipboardList size={17} /> Pridelené zákazky</h2><p>Nové zákazky čakajú na vaše rozhodnutie.</p></div><span className="count-pill">{pendingOrders.length} nových</span></div>
                   {pendingOrders.length
                       ? <ul>{pendingOrders.map((order) => <li className="assignment-inbox-item" key={order.id}>
                         <strong>{order.customer_name || order.title}</strong>
@@ -6750,7 +7129,7 @@ export function App() {
                     kind: assignment.declined_at ? "declined" as const : "waiting" as const,
                   }))));
                 return <section className="panel assignment-notice-panel">
-                  <div className="panel-heading"><div><h2><Users size={17} /> Čo je nové?</h2><p>Čakajúce potvrdenia a zákazky odmietnuté členmi tímu.</p></div><span className="count-pill">{inboxItems.length} upozornení</span></div>
+                  <div className="panel-heading"><div><h2><Users size={17} /> Zákazky v tíme</h2><p>Čakajúce potvrdenia a zákazky odmietnuté členmi tímu.</p></div><span className="count-pill">{inboxItems.length} upozornení</span></div>
                   {inboxItems.length
                     ? <ul>{inboxItems.map(({ order, employee, kind }) => <li className="assignment-inbox-item" key={`${order.id}-${employee?.user_id ?? order.assignee_id}-${kind}`}>
                       <strong>{order.customer_name || order.title}</strong>

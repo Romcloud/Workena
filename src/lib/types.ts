@@ -142,6 +142,15 @@ export type CompanyJoinRequest = {
   created_at: string;
 };
 
+export type TeamAnnouncement = {
+  id: string;
+  company_id: string;
+  created_by: string;
+  title: string;
+  body: string;
+  created_at: string;
+};
+
 export type CompanySearchResult = {
   company_id: string;
   company_name: string;
@@ -209,9 +218,22 @@ export type MeasurementField = {
 
 export type MeasurementCustomFields = {
   configured?: boolean;
+  type_id?: string;
+  type_name?: string;
   values?: Record<string, string | boolean>;
   windows?: Array<Record<string, string | boolean>>;
   fields?: MeasurementField[];
+};
+
+export type MeasurementType = {
+  id: string;
+  company_id: string;
+  name: string;
+  fields: MeasurementField[];
+  include_email: boolean;
+  include_phone: boolean;
+  created_at: string;
+  updated_at: string;
 };
 
 export type WorkOrderMeasurement = {
