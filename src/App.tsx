@@ -6300,6 +6300,20 @@ export function App() {
                 <p className="work-order-description">{workOrder.description}</p>
                 <div className="work-order-actions">
                   <a className="button button-outline button-small" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(workOrder.address)}`} target="_blank" rel="noreferrer"><Navigation size={14} /> Navigovať</a>
+                  <button type="button" className="button button-outline button-small" onClick={() => {
+                    setWorkOrderPopupId(null);
+                    setExpandedWorkOrderId(null);
+                    setSelectedCalendarOrder(null);
+                    setSelectedMeasurementOrderId(workOrder.id);
+                    setSelectedMeasurementCustomerId(null);
+                    setEditingMeasurement(null);
+                    setMeasurementSavedRecordId(null);
+                    setMeasurementWindowIndexes([0]);
+                    setMeasurementSpaceModes({ 0: "dimensions" });
+                    setError("");
+                    setNotice("");
+                    setPage("measurements");
+                  }}><ArrowLeft size={14} /> Späť na zamerania</button>
                   {workOrder.contact_phone && <>
                     <a className="button button-outline button-small" href={`tel:${workOrder.contact_phone}`}><Phone size={14} /> Zavolať</a>
                     <a className="button button-outline button-small" href={`sms:${workOrder.contact_phone}`}><MessageCircle size={14} /> SMS</a>
