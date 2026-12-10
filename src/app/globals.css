@@ -579,6 +579,7 @@ button:disabled { opacity: .65; cursor: wait; }
 .work-order-card { display: grid; gap: 10px; padding: 14px 16px; }
 .measurement-focus-card { display: grid; gap: 14px; padding: 16px; }
 .measurement-focus-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.measurement-focus-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .measurement-focus-heading h2 { margin: 4px 0 0; }
 .measurement-focus-heading p { margin: 3px 0 0; color: var(--muted); }
 .measurement-focus-list { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }

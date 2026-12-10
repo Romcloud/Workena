@@ -127,6 +127,7 @@ export type WorkOrder = {
   employee_materials: string | null;
   work_report: string | null;
   report_submitted_at: string | null;
+  performed_at?: string | null;
   created_at: string;
   updated_at: string;
   assignees?: WorkOrderAssignment[];

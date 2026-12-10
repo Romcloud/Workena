@@ -274,6 +274,12 @@ function measurementSpaceSizeLabel(space: WorkOrderMeasurementWindow) {
     : `${space.width} × ${space.height} mm`;
 }
 
+function workOrderSortTime(order: WorkOrder) {
+  return order.performed_at
+    ? new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Bratislava" }).format(new Date(order.performed_at))
+    : order.starts_at?.slice(0, 5) ?? "00:00";
+}
+
 function measurementLegacyValues(measurement: WorkOrderMeasurement): MeasurementCustomFields {
   return {
     configured: true,
@@ -3174,7 +3180,7 @@ export function App() {
           const customerContactDetails = [customerEmail, customerPhone].filter(Boolean).join(" · ");
           const contactDetails = customerContactDetails.length >= 2 ? customerContactDetails : "Neuvedené";
           const product = measurementTypeForRecord.name?.trim() || "Zameranie";
-          const { data: result, error: createError } = await client.rpc("create_measurement_with_new_customer", {
+          const { data: result, error: createError } = await client.rpc("create_measurement_customer_work_order", {
             p_company_id: activeCompanyId,
             p_salesperson_id: newCustomerSalespersonId,
             p_customer_name: newCustomerName,
@@ -3189,10 +3195,13 @@ export function App() {
           if (!createdRow
             || typeof createdRow.customer_id !== "string"
             || typeof createdRow.measurement_id !== "string"
+            || typeof createdRow.work_order_id !== "string"
             || typeof createdRow.customer_date !== "string"
             || typeof createdRow.created_at !== "string"
-            || typeof createdRow.updated_at !== "string") {
-            throw new Error("Databáza nepotvrdila vytvorenie zákazníka a uloženie zamerania.");
+            || typeof createdRow.updated_at !== "string"
+            || typeof createdRow.work_order_due_date !== "string"
+            || typeof createdRow.performed_at !== "string") {
+            throw new Error("Databáza nepotvrdila vytvorenie zákazníka, zamerania a zákazky.");
           }
           measurementId = createdRow.measurement_id;
           const newCustomer: Customer = {
@@ -3215,6 +3224,44 @@ export function App() {
           customerCreatedInThisSave = true;
           setMeasurementCreatedCustomer(newCustomer);
           setCustomers((current) => [newCustomer, ...current.filter((item) => item.id !== newCustomer.id)]);
+          const orderAddress = newCustomerLocation.length >= 2 ? newCustomerLocation : "Neuvedené";
+          const orderTitle = `Zameranie - ${newCustomerName}`.slice(0, 140);
+          const orderDescription = `Vykonané zameranie typu ${product}. Zákazka bola vytvorená spolu s novým zákazníkom.`;
+          const generatedWorkOrder: WorkOrder = {
+            id: createdRow.work_order_id,
+            company_id: activeCompanyId,
+            assignee_id: session.user.id,
+            created_by: session.user.id,
+            title: orderTitle,
+            customer_id: newCustomer.id,
+            customer_name: newCustomer.full_name,
+            work_type: "MEASUREMENT",
+            address: orderAddress,
+            contact_phone: customerPhone || null,
+            due_date: createdRow.work_order_due_date,
+            starts_at: null,
+            ends_at: null,
+            time_to_arrange: false,
+            description: orderDescription,
+            status: "MEASURED",
+            employee_note: null,
+            employee_materials: null,
+            work_report: null,
+            report_submitted_at: null,
+            performed_at: createdRow.performed_at,
+            created_at: createdRow.performed_at,
+            updated_at: createdRow.performed_at,
+            assignees: [{
+              work_order_id: createdRow.work_order_id,
+              company_id: activeCompanyId,
+              user_id: session.user.id,
+              accepted_at: createdRow.performed_at,
+              declined_at: null,
+              created_at: createdRow.performed_at,
+            }],
+          };
+          setWorkOrders((current) => [generatedWorkOrder, ...current.filter((item) => item.id !== generatedWorkOrder.id)]);
+          setWorkOrderMeasurementIds((current) => current.includes(generatedWorkOrder.id) ? current : [...current, generatedWorkOrder.id]);
         } else {
           const { data: result, error: createError } = editingMeasurement
             ? await client.rpc("update_measurement", {
@@ -3298,6 +3345,9 @@ export function App() {
         }
       }
 
+      const savedNotice = createsCustomer
+        ? "Nový zákazník, dokončená zákazka a zameranie boli uložené."
+        : "Zameranie bolo uložené.";
       if (action === "EMAIL") {
         const { error: emailError } = await client.functions.invoke("send-email", {
           body: {
@@ -3307,10 +3357,10 @@ export function App() {
           },
         });
         if (emailError) throw new Error(`Zameranie je uložené, ale email sa nepodarilo odoslať: ${await functionErrorText(emailError)}`);
-        setNotice(`Zameranie bolo uložené a odoslané na ${session.user.email}.${customerSheetSyncFailed ? " Zákazník je uložený vo Workene, ale synchronizácia s Google Tabuľkou zlyhala." : ""}`);
+        setNotice(`${savedNotice} Zameranie bolo odoslané na ${session.user.email}.${customerSheetSyncFailed ? " Synchronizácia zákazníka s Google Tabuľkou zlyhala." : ""}`);
       } else {
         downloadMeasurementReport(order, measurement, createdCustomer ?? customer, measurementFields);
-        setNotice(`Zameranie bolo uložené a stiahnuté do zariadenia.${customerSheetSyncFailed ? " Zákazník je uložený vo Workene, ale synchronizácia s Google Tabuľkou zlyhala." : ""}`);
+        setNotice(`${savedNotice} Záznam bol stiahnutý do zariadenia.${customerSheetSyncFailed ? " Synchronizácia zákazníka s Google Tabuľkou zlyhala." : ""}`);
       }
       clearMeasurementDraft();
       setSelectedMeasurementOrderId(null);
@@ -5506,11 +5556,12 @@ export function App() {
     )));
     const measurementCustomers = customers.filter((customer) => measurementCustomerIds.includes(customer.id));
     const today = localDateKey(new Date());
-    const measuredBySalesperson = (order: WorkOrder) => order.status === "MEASURED"
-      && (order.assignees ?? []).some((assignment) => assignment.accepted_at && !assignment.declined_at
-        && roster.some((member) => member.user_id === assignment.user_id && member.is_salesperson));
+    const measuredWorkOrder = (order: WorkOrder) => order.status === "MEASURED"
+      && (Boolean(order.performed_at) || (order.assignees ?? []).some((assignment) => assignment.accepted_at && !assignment.declined_at
+        && roster.some((member) => member.user_id === assignment.user_id && member.is_salesperson)));
     const calendarOrderCompleted = (order: WorkOrder) => {
       if (order.status === "DONE") return true;
+      if (order.performed_at) return true;
       if (!workOrderMeasurementIds.includes(order.id)) return false;
       const assigneeIds = (order.assignees ?? []).length
         ? (order.assignees ?? []).filter((assignment) => !assignment.declined_at).map((assignment) => assignment.user_id)
@@ -5522,8 +5573,8 @@ export function App() {
         { id: "SENT", label: "Poslané zamestnancom", count: workOrders.filter((order) => order.status !== "DONE" && (order.assignees ?? []).some((assignment) => !assignment.accepted_at && !assignment.declined_at)).length },
         { id: "RETURNED", label: "Vrátené", count: workOrders.filter((order) => order.status !== "DONE" && (order.assignees ?? []).some((assignment) => assignment.declined_at && !assignment.reassigned_at)).length },
         { id: "ACCEPTED", label: "Prijaté", count: workOrders.filter((order) => order.status === "ASSIGNED" && (order.assignees ?? []).some((assignment) => assignment.accepted_at && !assignment.declined_at)).length },
-        { id: "WORKING", label: "Pracuje sa", count: workOrders.filter((order) => ["IN_PROGRESS", "WORKING"].includes(order.status) || order.status === "MEASURED" && !measuredBySalesperson(order)).length },
-        { id: "DONE", label: "Vybavené", count: workOrders.filter((order) => order.status === "DONE" || measuredBySalesperson(order)).length },
+        { id: "WORKING", label: "Pracuje sa", count: workOrders.filter((order) => ["IN_PROGRESS", "WORKING"].includes(order.status) || order.status === "MEASURED" && !measuredWorkOrder(order)).length },
+        { id: "DONE", label: "Vybavené", count: workOrders.filter((order) => order.status === "DONE" || measuredWorkOrder(order)).length },
       ]
       : [
         { id: "SENT", label: "Pridelené", count: workOrders.filter((order) => (order.assignees ?? []).some((assignment) => assignment.user_id === session?.user.id && !assignment.accepted_at && !assignment.declined_at)).length },
@@ -5556,10 +5607,10 @@ export function App() {
         ? order.status !== "DONE" && (order.assignees ?? []).some((assignment) => assignment.declined_at && !assignment.reassigned_at)
         : Boolean(currentAssignment?.declined_at);
       if (workOrderTab === "ACCEPTED") return order.status === "ASSIGNED" && (order.assignees ?? []).some((assignment) => assignment.accepted_at && !assignment.declined_at);
-      if (workOrderTab === "WORKING") return ["IN_PROGRESS", "WORKING"].includes(order.status) || order.status === "MEASURED" && !measuredBySalesperson(order);
+      if (workOrderTab === "WORKING") return ["IN_PROGRESS", "WORKING"].includes(order.status) || order.status === "MEASURED" && !measuredWorkOrder(order);
       if (workOrderTab === "MINE") return Boolean(currentAssignment?.accepted_at && !currentAssignment.declined_at) && order.status !== "DONE" && !(activeMembership?.is_salesperson && order.status === "MEASURED");
       if (workOrderTab === "DONE") return canViewCompanyWorkOrders
-        ? order.status === "DONE" || measuredBySalesperson(order)
+        ? order.status === "DONE" || measuredWorkOrder(order)
         : Boolean(currentAssignment && !currentAssignment.declined_at && (order.status === "DONE" || currentAssignment.accepted_at && activeMembership?.is_salesperson && order.status === "MEASURED"));
       return true;
     }).sort((left, right) => {
@@ -5673,7 +5724,7 @@ export function App() {
           order,
           userId,
           member,
-          sortAt: new Date(`${order.due_date}T${order.starts_at ?? "00:00:00"}`).getTime(),
+          sortAt: new Date(`${order.due_date}T${workOrderSortTime(order)}:00`).getTime(),
         })),
         ...displayedGoogleCalendarEvents.flatMap((event) => {
           const range = googleCalendarEventDateRange(event);
@@ -5716,11 +5767,13 @@ export function App() {
         {assignees.length > 3 && <span className="calendar-assignee-more">+{assignees.length - 3}</span>}
       </span>;
     };
-    const calendarOrderTime = (order: WorkOrder) => order.time_to_arrange
-      ? "Čas treba dohodnúť"
-      : order.starts_at
-        ? `${order.starts_at.slice(0, 5)}${order.ends_at ? ` – ${order.ends_at.slice(0, 5)}` : ""}`
-        : "Bez času";
+    const calendarOrderTime = (order: WorkOrder) => order.performed_at
+      ? `Vykonané ${new Intl.DateTimeFormat("sk-SK", { timeStyle: "short", timeZone: "Europe/Bratislava" }).format(new Date(order.performed_at))}`
+      : order.time_to_arrange
+        ? "Čas treba dohodnúť"
+        : order.starts_at
+          ? `${order.starts_at.slice(0, 5)}${order.ends_at ? ` – ${order.ends_at.slice(0, 5)}` : ""}`
+          : "Bez času";
     const mobileAgendaDates = new Set([
       today,
       ...calendarOrders.filter(({ order }) => order.due_date >= today).map(({ order }) => order.due_date),
@@ -5782,7 +5835,7 @@ export function App() {
           if (event.target === event.currentTarget) setShowMeasurementPicker(false);
         }}>
           <section className="panel work-order-create-panel work-order-create-modal measurement-picker" role="dialog" aria-modal="true" aria-labelledby="new-measurement-title">
-            <div className="modal-heading"><div><span className="eyebrow">ZAMERANIE</span><h2 id="new-measurement-title">Nové zameranie</h2><p>Priraďte záznam k existujúcej zákazke alebo ho uložte samostatne k zákazníkovi.</p></div><button type="button" className="logout-button" aria-label="Zavrieť výber" onClick={() => setShowMeasurementPicker(false)}><X size={18} /></button></div>
+            <div className="modal-heading"><div><span className="eyebrow">ZAMERANIE</span><h2 id="new-measurement-title">{measurementPickerMode === "NEW_CUSTOMER" ? "Zameranie pre nového zákazníka" : "Nové zameranie k zákazke alebo zákazníkovi"}</h2><p>{measurementPickerMode === "NEW_CUSTOMER" ? "Pri uložení zamerania vznikne zákazník aj dokončená zákazka s dátumom a časom vykonania." : "Vyberte existujúcu zákazku alebo zákazníka."}</p></div><button type="button" className="logout-button" aria-label="Zavrieť výber" onClick={() => setShowMeasurementPicker(false)}><X size={18} /></button></div>
             <div className="form-stack">
               <label className="field"><span>1. Typ merania</span>
                 <select value={selectedMeasurementType?.id ?? ""} onChange={(event) => {
@@ -5824,18 +5877,17 @@ export function App() {
                   )}
                 </section>}
               </div>}
-              <label className="field"><span>2. Priradiť k</span>
+              {measurementPickerMode !== "NEW_CUSTOMER" && <label className="field"><span>2. Priradiť k</span>
                 <select value={measurementPickerMode} onChange={(event) => {
-                  const mode = event.target.value as "ORDER" | "CUSTOMER" | "NEW_CUSTOMER";
+                  const mode = event.target.value as "ORDER" | "CUSTOMER";
                   setMeasurementPickerMode(mode);
                   setMeasurementPickerTargetId("");
                   setError("");
                 }}>
                   <option value="ORDER">K existujúcej zákazke</option>
                   {canCreateStandaloneMeasurement && <option value="CUSTOMER">Samostatne k zákazníkovi</option>}
-                  {canCreateMeasurementCustomer && <option value="NEW_CUSTOMER">Vytvoriť zákazníka po zameraní</option>}
                 </select>
-              </label>
+              </label>}
               {measurementPickerMode === "ORDER" ? <label className="field"><span>Zákazka</span>
                 <select value={measurementPickerTargetId} onChange={(event) => setMeasurementPickerTargetId(event.target.value)}>
                   <option value="">Vyberte zákazku</option>
@@ -5846,7 +5898,7 @@ export function App() {
                   <option value="">Vyberte zákazníka</option>
                   {customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name}</option>)}
                 </select>
-              </label> : <p className="muted">Zákazník sa vytvorí spolu s uložením zamerania. Meno doplníte v ďalšom kroku.</p>}
+              </label> : <p className="muted">Zákazník bude priradený používateľovi, ktorý uloží zameranie. Zákazka sa zaznamená ako dokončené zameranie.</p>}
               {measurementPickerMode === "ORDER" && measurementOrders.length === 0 && <p className="muted">Nemáte dostupnú aktívnu zákazku.{canCreateStandaloneMeasurement ? " Zameranie môžete vytvoriť samostatne pri zákazníkovi." : ""}</p>}
               {measurementPickerMode === "CUSTOMER" && customers.length === 0 && <p className="muted">Najskôr pridajte zákazníka, ku ktorému sa má zameranie uložiť.</p>}
               {isCompanyOwner && activeSalespeople.length === 0 && <p className="muted">Ak chcete vytvoriť zákazníka zo zamerania, najskôr pridajte do tímu aktívneho obchodníka.</p>}
@@ -5925,14 +5977,27 @@ export function App() {
         <section className="records-section">
           {isMeasurementsPage && <div className="panel measurement-focus-card">
             <div className="measurement-focus-heading">
-              <div><span className="eyebrow">PANEL ZAMERANIA</span><h2>Zamerania</h2><p>Vytvorte nové zameranie alebo otvorte uložené záznamy k zákazkám a zákazníkom.</p></div>
-              <button type="button" className="button button-primary" onClick={() => {
+              <div><span className="eyebrow">PANEL ZAMERANIA</span><h2>Zamerania</h2><p>Vytvorte zameranie k existujúcej zákazke alebo zákazníkovi, prípadne k novému zákazníkovi.</p></div>
+              <div className="measurement-focus-actions">
+                <button type="button" className="button button-primary" onClick={() => {
                 setMeasurementPickerMode("ORDER");
                 setMeasurementPickerTargetId("");
+                  setMeasurementCreatesCustomer(false);
+                  setMeasurementCreatedCustomer(null);
                 setShowMeasurementTypeSettings(false);
                 setError("");
                 setShowMeasurementPicker(true);
-              }}><Ruler size={16} /> Nové zameranie</button>
+                }}><Ruler size={16} /> Nové zameranie k zákazke/zákazníkovi</button>
+                {canCreateMeasurementCustomer && <button type="button" className="button button-outline" onClick={() => {
+                  setMeasurementPickerMode("NEW_CUSTOMER");
+                  setMeasurementPickerTargetId("");
+                  setMeasurementCreatesCustomer(false);
+                  setMeasurementCreatedCustomer(null);
+                  setShowMeasurementTypeSettings(false);
+                  setError("");
+                  setShowMeasurementPicker(true);
+                }}><Plus size={16} /> Nové zameranie k novému zákazníkovi</button>}
+              </div>
             </div>
             <label className="field measurement-search-field">
               <span>Filtrovať podľa zákazníka, adresy alebo zákazky</span>
@@ -6401,7 +6466,7 @@ export function App() {
               <div className="section-title-row"><div><h3>{measurementSavedRecordId ? "Záznam je uložený" : editingMeasurement ? "Upraviť zameranie" : "Nové zameranie"}</h3><p>{measurementSavedRecordId ? "Údaje sú uložené. Môžete zopakovať odoslanie alebo stiahnuť súbor." : order?.status === "DONE" ? "Záznamy dokončenej zákazky možno stiahnuť, ale nie upravovať." : "Vyplňte technické údaje a rozmery jednotlivých priestorov. Rozpracované údaje sa automaticky ukladajú do tohto zariadenia."}</p></div></div>
               {measurementCreatesCustomer && <div className="form-grid measurement-new-customer-fields">
                 <label className="field"><span>Meno zákazníka *</span><input name="measurement_new_customer_name" minLength={2} maxLength={160} autoComplete="name" defaultValue={measurementDraft?.values.measurement_new_customer_name ?? ""} required disabled={busy || Boolean(measurementSavedRecordId)} /></label>
-                <label className="field"><span>Lokalita <small>voliteľná</small></span><input name="measurement_new_customer_location" minLength={2} maxLength={250} defaultValue={measurementDraft?.values.measurement_new_customer_location ?? ""} placeholder="Neuvedené" disabled={busy || Boolean(measurementSavedRecordId)} /></label>
+                <label className="field"><span>Adresa zákazky / lokalita <small>voliteľná</small></span><input name="measurement_new_customer_location" minLength={2} maxLength={250} defaultValue={measurementDraft?.values.measurement_new_customer_location ?? ""} placeholder="Ulica, obec" disabled={busy || Boolean(measurementSavedRecordId)} /></label>
                 {isCompanyOwner && <label className="field"><span>Obchodník</span><select name="measurement_new_customer_salesperson_id" defaultValue={defaultMeasurementSalespersonId} required disabled={busy || Boolean(measurementSavedRecordId)}>
                   {activeSalespeople.map((salesperson) => <option key={salesperson.user_id} value={salesperson.user_id}>{salesperson.full_name || salesperson.email}</option>)}
                 </select></label>}
@@ -7211,7 +7276,7 @@ export function App() {
                       : order.assignee_id === session?.user.id;
                   })
                   .sort((a, b) => a.due_date.localeCompare(b.due_date)
-                    || (a.starts_at ?? "99:99").localeCompare(b.starts_at ?? "99:99"));
+                    || workOrderSortTime(a).localeCompare(workOrderSortTime(b)));
                 const nextOrder = dashboardOrders.find((order) => order.due_date >= todayKey) ?? dashboardOrders[0] ?? null;
                 return <div className="dashboard-focus-grid">
                   {!isEmployeeUser && <section className="panel attendance-clock attendance-clock-compact manager-hours-card">
@@ -7278,7 +7343,7 @@ export function App() {
                       : order.assignee_id === session?.user.id;
                 })
                   .sort((a, b) => a.due_date.localeCompare(b.due_date)
-                    || (a.starts_at ?? "99:99").localeCompare(b.starts_at ?? "99:99"));
+                    || workOrderSortTime(a).localeCompare(workOrderSortTime(b)));
                 return <section className="panel assignment-notice-panel">
                   <div className="panel-heading"><div><h2><ClipboardList size={17} /> Pridelené zákazky</h2><p>Nové zákazky čakajú na vaše rozhodnutie.</p></div><span className="count-pill">{pendingOrders.length} nových</span></div>
                   {pendingOrders.length
