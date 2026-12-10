@@ -263,8 +263,8 @@ type MeasurementDraft = {
 
 type WorkOrderCustomerMatch = Pick<Customer, "id" | "full_name" | "location">;
 
-function measurementDraftKey(companyId: string, userId: string, orderId: string | null, customerId: string | null, typeId?: string) {
-  const target = orderId ? `order-${orderId}` : `customer-${customerId ?? "unknown"}`;
+function measurementDraftKey(companyId: string, userId: string, orderId: string | null, customerId: string | null, typeId?: string, createsCustomer = false) {
+  const target = orderId ? `order-${orderId}` : createsCustomer ? "new-customer" : `customer-${customerId ?? "unknown"}`;
   return `workena-measurement-draft:${companyId}:${userId}:${target}${typeId ? `:type-${typeId}` : ""}`;
 }
 
@@ -632,7 +632,9 @@ export function App() {
   const [selectedMeasurementOrderId, setSelectedMeasurementOrderId] = useState<string | null>(null);
   const [selectedMeasurementCustomerId, setSelectedMeasurementCustomerId] = useState<string | null>(null);
   const [showMeasurementPicker, setShowMeasurementPicker] = useState(false);
-  const [measurementPickerMode, setMeasurementPickerMode] = useState<"ORDER" | "CUSTOMER">("ORDER");
+  const [measurementPickerMode, setMeasurementPickerMode] = useState<"ORDER" | "CUSTOMER" | "NEW_CUSTOMER">("ORDER");
+  const [measurementCreatesCustomer, setMeasurementCreatesCustomer] = useState(false);
+  const [measurementCreatedCustomer, setMeasurementCreatedCustomer] = useState<Customer | null>(null);
   const [measurementPickerTargetId, setMeasurementPickerTargetId] = useState("");
   const [workOrderMeasurements, setWorkOrderMeasurements] = useState<WorkOrderMeasurement[]>([]);
   const [measurementLoading, setMeasurementLoading] = useState(false);
@@ -839,6 +841,11 @@ export function App() {
   const canAccessCustomers = canViewAllCustomers || activeMembership?.is_salesperson === true;
   const canLookupWorkOrderCustomers = isManager || canAccessCustomers;
   const canCreateStandaloneMeasurement = isCompanyOwner || activeMembership?.is_salesperson === true;
+  const activeSalespeople = roster.filter((member) => member.active && member.is_salesperson);
+  const canCreateMeasurementCustomer = canCreateStandaloneMeasurement && (!isCompanyOwner || activeSalespeople.length > 0);
+  const defaultMeasurementSalespersonId = activeMembership?.is_salesperson
+    ? session?.user.id ?? ""
+    : activeSalespeople[0]?.user_id ?? "";
   const canFilterEmployeeCalendar = isCompanyOwner || isSalesLead;
   const canManageAttendance = isManager || isInstallationLead || activeMembership?.role === "ACCOUNTANT";
   const selectedEntry = entries.find((entry) => entry.id === selectedId) ?? null;
@@ -2898,6 +2905,8 @@ export function App() {
           setGoogleSheetsConnection((current) => current ? { ...current, lastSyncAt: syncData.syncedAt } : current);
           setGoogleSheetsError("");
           setGoogleSheetsMessage("Nový zákazník bol automaticky pridaný aj do Google Tabuľky.");
+          setGoogleSheetsError("");
+          setGoogleSheetsMessage("Nový zákazník bol automaticky pridaný aj do Google Tabuľky.");
         } catch (reason: unknown) {
           sheetSyncFailed = true;
           setGoogleSheetsError(googleSheetsErrorMessage(errorText(reason)));
@@ -3026,11 +3035,26 @@ export function App() {
   ) => {
     event.preventDefault();
     if (!client || !session) return;
-    if (!order && !customer) {
+    const createsCustomer = measurementCreatesCustomer && !order && !customer && !editingMeasurement;
+    if (!order && !customer && !createsCustomer) {
       setError("Vyberte zákazníka alebo zákazku pre zameranie.");
       return;
     }
     const form = new FormData(event.currentTarget);
+    const newCustomerName = String(form.get("measurement_new_customer_name") ?? "").trim();
+    const newCustomerLocation = String(form.get("measurement_new_customer_location") ?? "").trim();
+    const newCustomerSalespersonId = isCompanyOwner
+      ? String(form.get("measurement_new_customer_salesperson_id") ?? "")
+      : session.user.id;
+    if (createsCustomer && !measurementSavedRecordId
+      && (!canCreateMeasurementCustomer || newCustomerName.length < 2 || newCustomerName.length > 160)) {
+      setError("Pri vytvorení zákazníka je povinné meno s dĺžkou 2 až 160 znakov.");
+      return;
+    }
+    if (createsCustomer && !measurementSavedRecordId && !newCustomerSalespersonId) {
+      setError("Pre nového zákazníka vyberte obchodníka.");
+      return;
+    }
     const fieldsForMeasurement = editingMeasurement?.custom_fields?.fields ?? measurementFields;
     const measurementTypeForRecord = editingMeasurement
       ? {
@@ -3041,6 +3065,7 @@ export function App() {
     const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
     const action = submitter instanceof HTMLButtonElement && submitter.value === "EMAIL" ? "EMAIL" : "DOWNLOAD";
     const customerEmail = String(form.get("customer_email") ?? editingMeasurement?.customer_email ?? "").trim();
+    const customerPhone = String(form.get("customer_phone") ?? editingMeasurement?.customer_phone ?? "").trim();
     if (action === "EMAIL" && !session.user.email) {
       setError("Prihlásený účet nemá nastavenú e-mailovú adresu.");
       return;
@@ -3049,9 +3074,12 @@ export function App() {
     setBusy(true);
     setError("");
     try {
+      let customerCreatedInThisSave = false;
+      let customerSheetSyncFailed = false;
       let measurement = measurementSavedRecordId
         ? workOrderMeasurements.find((record) => record.id === measurementSavedRecordId) ?? null
         : null;
+      let createdCustomer = measurementCreatedCustomer;
       if (!measurement) {
         const legacyValues = editingMeasurement
           ? editingMeasurement.custom_fields?.configured
@@ -3139,35 +3167,85 @@ export function App() {
           p_controls_other: controls === "OTHER" ? legacyControlsOther : "",
           p_windows: windows,
           p_customer_email: customerEmail || null,
-          p_customer_phone: String(form.get("customer_phone") ?? editingMeasurement?.customer_phone ?? "").trim() || null,
+          p_customer_phone: customerPhone || null,
         };
-        const { data: result, error: createError } = editingMeasurement
-          ? await client.rpc("update_measurement", {
+        let measurementId: string | null = null;
+        if (createsCustomer) {
+          const customerContactDetails = [customerEmail, customerPhone].filter(Boolean).join(" · ");
+          const contactDetails = customerContactDetails.length >= 2 ? customerContactDetails : "Neuvedené";
+          const product = measurementTypeForRecord.name?.trim() || "Zameranie";
+          const { data: result, error: createError } = await client.rpc("create_measurement_with_new_customer", {
+            p_company_id: activeCompanyId,
+            p_salesperson_id: newCustomerSalespersonId,
+            p_customer_name: newCustomerName,
+            p_location: newCustomerLocation || null,
+            p_product: product,
+            p_contact_details: contactDetails,
+            p_custom_fields: customFields,
             ...measurementArgs,
-            p_measurement_id: editingMeasurement.id,
-          })
-          : order
-          ? await client.rpc("create_work_order_measurement", {
-            ...measurementArgs,
-            p_work_order_id: order.id,
-          })
-          : await client.rpc("create_customer_measurement", {
-            ...measurementArgs,
-            p_customer_id: customer!.id,
           });
-        if (createError) throw createError;
-        const measurementId = editingMeasurement?.id ?? result;
-        if (typeof measurementId !== "string") throw new Error("Databáza nepotvrdila uloženie zamerania.");
-        const { error: customFieldsError } = await client.rpc("save_measurement_custom_fields", {
-          p_measurement_id: measurementId,
-          p_custom_fields: customFields,
-        });
-        if (customFieldsError) throw new Error(`Základné údaje zamerania sú uložené, ale vlastné parametre sa nepodarilo uložiť: ${customFieldsError.message}`);
+          if (createError) throw createError;
+          const createdRow = Array.isArray(result) ? result[0] : null;
+          if (!createdRow
+            || typeof createdRow.customer_id !== "string"
+            || typeof createdRow.measurement_id !== "string"
+            || typeof createdRow.customer_date !== "string"
+            || typeof createdRow.created_at !== "string"
+            || typeof createdRow.updated_at !== "string") {
+            throw new Error("Databáza nepotvrdila vytvorenie zákazníka a uloženie zamerania.");
+          }
+          measurementId = createdRow.measurement_id;
+          const newCustomer: Customer = {
+            id: createdRow.customer_id,
+            company_id: activeCompanyId,
+            salesperson_id: newCustomerSalespersonId,
+            customer_date: createdRow.customer_date,
+            full_name: newCustomerName,
+            location: newCustomerLocation.length >= 2 ? newCustomerLocation : "Neuvedené",
+            lead_source: "Zameranie",
+            product,
+            quote_sent_date: null,
+            contact_details: contactDetails,
+            estimated_price: null,
+            status: "NO_RESPONSE",
+            created_at: createdRow.created_at,
+            updated_at: createdRow.updated_at,
+          };
+          createdCustomer = newCustomer;
+          customerCreatedInThisSave = true;
+          setMeasurementCreatedCustomer(newCustomer);
+          setCustomers((current) => [newCustomer, ...current.filter((item) => item.id !== newCustomer.id)]);
+        } else {
+          const { data: result, error: createError } = editingMeasurement
+            ? await client.rpc("update_measurement", {
+              ...measurementArgs,
+              p_measurement_id: editingMeasurement.id,
+            })
+            : order
+            ? await client.rpc("create_work_order_measurement", {
+              ...measurementArgs,
+              p_work_order_id: order.id,
+            })
+            : await client.rpc("create_customer_measurement", {
+              ...measurementArgs,
+              p_customer_id: customer!.id,
+            });
+          if (createError) throw createError;
+          const savedMeasurementId = editingMeasurement?.id ?? result;
+          if (typeof savedMeasurementId !== "string") throw new Error("Databáza nepotvrdila uloženie zamerania.");
+          measurementId = savedMeasurementId;
+          const { error: customFieldsError } = await client.rpc("save_measurement_custom_fields", {
+            p_measurement_id: measurementId,
+            p_custom_fields: customFields,
+          });
+          if (customFieldsError) throw new Error(`Základné údaje zamerania sú uložené, ale vlastné parametre sa nepodarilo uložiť: ${customFieldsError.message}`);
+        }
+        if (!measurementId) throw new Error("Databáza nepotvrdila uloženie zamerania.");
         measurement = {
           id: measurementId,
           company_id: activeCompanyId,
           work_order_id: order?.id ?? null,
-          customer_id: order ? null : customer?.id ?? null,
+          customer_id: order ? null : customer?.id ?? createdCustomer?.id ?? null,
           created_by: editingMeasurement?.created_by ?? session.user.id,
           control_type: controlType as WorkOrderMeasurement["control_type"],
           color: legacyColor,
@@ -3179,7 +3257,7 @@ export function App() {
           windows,
           custom_fields: customFields,
           customer_email: customerEmail || null,
-          customer_phone: String(form.get("customer_phone") ?? editingMeasurement?.customer_phone ?? "").trim() || null,
+          customer_phone: customerPhone || null,
           created_at: editingMeasurement?.created_at ?? new Date().toISOString(),
         };
         const savedMeasurement = measurement;
@@ -3188,8 +3266,36 @@ export function App() {
           setWorkOrderMeasurementIds((current) => current.includes(order.id) ? current : [...current, order.id]);
         } else if (customer) {
           setMeasurementCustomerIds((current) => current.includes(customer.id) ? current : [...current, customer.id]);
+        } else if (createdCustomer) {
+          const customerId = createdCustomer.id;
+          setMeasurementCustomerIds((current) => current.includes(customerId) ? current : [...current, customerId]);
         }
         setMeasurementSavedRecordId(measurementId);
+      }
+
+      if (customerCreatedInThisSave && createdCustomer
+        && (isCompanyOwner || (createdCustomer.salesperson_id === session.user.id && googleSheetsConnection?.connected))) {
+        setGoogleSheetsBusy(true);
+        try {
+          const { data: syncData, error: syncError } = await client.functions.invoke<{ syncedAt: string }>(
+            "google-sheets-sync",
+            {
+              body: {
+                action: "sync",
+                companyId: activeCompanyId,
+                ...(isCompanyOwner ? { salespersonId: createdCustomer.salesperson_id } : {}),
+              },
+            },
+          );
+          if (syncError) throw new Error(await functionErrorText(syncError));
+          if (!syncData?.syncedAt) throw new Error("Synchronizácia nevrátila potvrdený výsledok.");
+          setGoogleSheetsConnection((current) => current ? { ...current, lastSyncAt: syncData.syncedAt } : current);
+        } catch (reason: unknown) {
+          customerSheetSyncFailed = true;
+          setGoogleSheetsError(googleSheetsErrorMessage(errorText(reason)));
+        } finally {
+          setGoogleSheetsBusy(false);
+        }
       }
 
       if (action === "EMAIL") {
@@ -3201,14 +3307,16 @@ export function App() {
           },
         });
         if (emailError) throw new Error(`Zameranie je uložené, ale email sa nepodarilo odoslať: ${await functionErrorText(emailError)}`);
-        setNotice(`Zameranie bolo uložené a odoslané na ${session.user.email}.`);
+        setNotice(`Zameranie bolo uložené a odoslané na ${session.user.email}.${customerSheetSyncFailed ? " Zákazník je uložený vo Workene, ale synchronizácia s Google Tabuľkou zlyhala." : ""}`);
       } else {
-        downloadMeasurementReport(order, measurement, customer, measurementFields);
-        setNotice("Zameranie bolo uložené a stiahnuté do zariadenia.");
+        downloadMeasurementReport(order, measurement, createdCustomer ?? customer, measurementFields);
+        setNotice(`Zameranie bolo uložené a stiahnuté do zariadenia.${customerSheetSyncFailed ? " Zákazník je uložený vo Workene, ale synchronizácia s Google Tabuľkou zlyhala." : ""}`);
       }
       clearMeasurementDraft();
       setSelectedMeasurementOrderId(null);
       setSelectedMeasurementCustomerId(null);
+      setMeasurementCreatesCustomer(false);
+      setMeasurementCreatedCustomer(null);
       setMeasurementSavedRecordId(null);
       setEditingMeasurement(null);
       setMeasurementSpaceModes({});
@@ -3224,13 +3332,24 @@ export function App() {
       setError("Najskôr vyberte typ zamerania.");
       return;
     }
-    if (measurementPickerMode === "ORDER") {
+    if (measurementPickerMode === "NEW_CUSTOMER") {
+      if (!canCreateMeasurementCustomer) {
+        setError("Na vytvorenie zákazníka musí byť v tíme aktívny obchodník.");
+        return;
+      }
+      setSelectedMeasurementOrderId(null);
+      setSelectedMeasurementCustomerId(null);
+      setMeasurementCreatesCustomer(true);
+      setMeasurementCreatedCustomer(null);
+    } else if (measurementPickerMode === "ORDER") {
       if (!measurementPickerTargetId) {
         setError("Vyberte zákazku.");
         return;
       }
       setSelectedMeasurementOrderId(measurementPickerTargetId);
       setSelectedMeasurementCustomerId(null);
+      setMeasurementCreatesCustomer(false);
+      setMeasurementCreatedCustomer(null);
     } else {
       if (!measurementPickerTargetId) {
         setError("Vyberte zákazníka.");
@@ -3238,6 +3357,8 @@ export function App() {
       }
       setSelectedMeasurementOrderId(null);
       setSelectedMeasurementCustomerId(measurementPickerTargetId);
+      setMeasurementCreatesCustomer(false);
+      setMeasurementCreatedCustomer(null);
     }
     setMeasurementWindowIndexes([0]);
     setMeasurementSpaceModes({ 0: "dimensions" });
@@ -3364,15 +3485,15 @@ export function App() {
   };
 
   useEffect(() => {
-    if ((!selectedMeasurementOrderId && !selectedMeasurementCustomerId) || !activeCompanyId || !session?.user.id || editingMeasurement) {
+    if ((!selectedMeasurementOrderId && !selectedMeasurementCustomerId && !measurementCreatesCustomer) || !activeCompanyId || !session?.user.id || editingMeasurement) {
       if (editingMeasurement) {
         setMeasurementDraft(null);
         setMeasurementDraftHydrationKey("editing");
       }
       return;
     }
-    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId);
-    const legacyKey = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId);
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId, measurementCreatesCustomer);
+    const legacyKey = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, undefined, measurementCreatesCustomer);
     const rawDraft = window.localStorage.getItem(key) ?? window.localStorage.getItem(legacyKey);
     if (!rawDraft) {
       setMeasurementDraft(null);
@@ -3400,7 +3521,7 @@ export function App() {
       setMeasurementDraftHydrationKey(`${key}:invalid`);
       setError(`Rozpracované zameranie sa nepodarilo načítať: ${errorText(reason)}`);
     }
-  }, [activeCompanyId, editingMeasurement, selectedMeasurementCustomerId, selectedMeasurementOrderId, selectedMeasurementTypeId, session?.user.id]);
+  }, [activeCompanyId, editingMeasurement, measurementCreatesCustomer, selectedMeasurementCustomerId, selectedMeasurementOrderId, selectedMeasurementTypeId, session?.user.id]);
 
   const saveMeasurementDraft = (form: HTMLFormElement) => {
     if (!activeCompanyId || !session?.user.id || editingMeasurement || measurementSavedRecordId) return;
@@ -3423,7 +3544,7 @@ export function App() {
       spaceModes: Object.keys(spaceModes).length ? spaceModes : measurementSpaceModes,
       updatedAt: new Date().toISOString(),
     };
-    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId);
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId, measurementCreatesCustomer);
     try {
       window.localStorage.setItem(key, JSON.stringify(draft));
       setMeasurementDraft(draft);
@@ -3434,8 +3555,10 @@ export function App() {
 
   const clearMeasurementDraft = () => {
     if (!activeCompanyId || !session?.user.id) return;
-    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId);
+    const key = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, selectedMeasurementTypeId, measurementCreatesCustomer);
+    const legacyKey = measurementDraftKey(activeCompanyId, session.user.id, selectedMeasurementOrderId, selectedMeasurementCustomerId, undefined, measurementCreatesCustomer);
     window.localStorage.removeItem(key);
+    window.localStorage.removeItem(legacyKey);
     setMeasurementDraft(null);
   };
 
@@ -5703,13 +5826,14 @@ export function App() {
               </div>}
               <label className="field"><span>2. Priradiť k</span>
                 <select value={measurementPickerMode} onChange={(event) => {
-                  const mode = event.target.value as "ORDER" | "CUSTOMER";
+                  const mode = event.target.value as "ORDER" | "CUSTOMER" | "NEW_CUSTOMER";
                   setMeasurementPickerMode(mode);
                   setMeasurementPickerTargetId("");
                   setError("");
                 }}>
                   <option value="ORDER">K existujúcej zákazke</option>
                   {canCreateStandaloneMeasurement && <option value="CUSTOMER">Samostatne k zákazníkovi</option>}
+                  {canCreateMeasurementCustomer && <option value="NEW_CUSTOMER">Vytvoriť zákazníka po zameraní</option>}
                 </select>
               </label>
               {measurementPickerMode === "ORDER" ? <label className="field"><span>Zákazka</span>
@@ -5717,15 +5841,16 @@ export function App() {
                   <option value="">Vyberte zákazku</option>
                   {measurementOrders.map((order) => <option key={order.id} value={order.id}>{order.title} — {order.customer_name || order.address}</option>)}
                 </select>
-              </label> : <label className="field"><span>Zákazník</span>
+              </label> : measurementPickerMode === "CUSTOMER" ? <label className="field"><span>Zákazník</span>
                 <select value={measurementPickerTargetId} onChange={(event) => setMeasurementPickerTargetId(event.target.value)}>
                   <option value="">Vyberte zákazníka</option>
                   {customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name}</option>)}
                 </select>
-              </label>}
+              </label> : <p className="muted">Zákazník sa vytvorí spolu s uložením zamerania. Meno doplníte v ďalšom kroku.</p>}
               {measurementPickerMode === "ORDER" && measurementOrders.length === 0 && <p className="muted">Nemáte dostupnú aktívnu zákazku.{canCreateStandaloneMeasurement ? " Zameranie môžete vytvoriť samostatne pri zákazníkovi." : ""}</p>}
               {measurementPickerMode === "CUSTOMER" && customers.length === 0 && <p className="muted">Najskôr pridajte zákazníka, ku ktorému sa má zameranie uložiť.</p>}
-              <div className="form-actions"><button type="button" className="button button-secondary" onClick={() => setShowMeasurementPicker(false)}>Zrušiť</button><button type="button" className="button button-primary" disabled={!selectedMeasurementType || !measurementPickerTargetId} onClick={beginMeasurementFromPicker}>Pokračovať</button></div>
+              {isCompanyOwner && activeSalespeople.length === 0 && <p className="muted">Ak chcete vytvoriť zákazníka zo zamerania, najskôr pridajte do tímu aktívneho obchodníka.</p>}
+              <div className="form-actions"><button type="button" className="button button-secondary" onClick={() => setShowMeasurementPicker(false)}>Zrušiť</button><button type="button" className="button button-primary" disabled={!selectedMeasurementType || (measurementPickerMode !== "NEW_CUSTOMER" && !measurementPickerTargetId)} onClick={beginMeasurementFromPicker}>Pokračovať</button></div>
             </div>
           </section>
         </div>}
@@ -6188,7 +6313,7 @@ export function App() {
             })}</div>}
         </section>
         </>}
-      {(selectedMeasurementOrderId || selectedMeasurementCustomerId) && (() => {
+      {(selectedMeasurementOrderId || selectedMeasurementCustomerId || measurementCreatesCustomer) && (() => {
         const order = selectedMeasurementOrderId
           ? workOrders.find((workOrder) => workOrder.id === selectedMeasurementOrderId) ?? null
           : null;
@@ -6217,6 +6342,8 @@ export function App() {
         const closeMeasurementModal = () => {
           setSelectedMeasurementOrderId(null);
           setSelectedMeasurementCustomerId(null);
+          setMeasurementCreatesCustomer(false);
+          setMeasurementCreatedCustomer(null);
           setMeasurementSavedRecordId(null);
         };
         return <div className="modal-backdrop" onMouseDown={(event) => {
@@ -6224,7 +6351,7 @@ export function App() {
         }}>
           <section className="panel measurement-modal" role="dialog" aria-modal="true" aria-labelledby="measurement-title">
             <div className="modal-heading">
-              <div><span className="eyebrow">{order ? "ZÁKAZKA · ZAMERANIA" : "ZÁKAZNÍK · ZAMERANIA"}</span><h2 id="measurement-title">{measurementCustomer?.full_name || order?.customer_name || order?.title || "Zameranie"}</h2><p>{order ? (measurementCustomer?.full_name ? order.title : order.address) : "Samostatné zameranie zákazníka"}</p><small className="measurement-type-badge">Typ: {editingMeasurement?.custom_fields?.type_name ?? measurementTypeForForm?.name ?? "Základné zameranie"}</small></div>
+              <div><span className="eyebrow">{order ? "ZÁKAZKA · ZAMERANIA" : measurementCreatesCustomer ? "NOVÝ ZÁKAZNÍK · ZAMERANIE" : "ZÁKAZNÍK · ZAMERANIA"}</span><h2 id="measurement-title">{measurementCustomer?.full_name || order?.customer_name || order?.title || (measurementCreatesCustomer ? "Zákazník po zameraní" : "Zameranie")}</h2><p>{order ? (measurementCustomer?.full_name ? order.title : order.address) : measurementCreatesCustomer ? "Nový zákazník sa vytvorí pri uložení zamerania." : "Samostatné zameranie zákazníka"}</p><small className="measurement-type-badge">Typ: {editingMeasurement?.custom_fields?.type_name ?? measurementTypeForForm?.name ?? "Základné zameranie"}</small></div>
               <button type="button" className="logout-button" aria-label="Zavrieť zamerania" disabled={busy} onClick={closeMeasurementModal}><X size={18} /></button>
             </div>
             {canManageMeasurementTypes && <div className="measurement-settings-toggle">
@@ -6272,6 +6399,13 @@ export function App() {
               ? <p className="muted">Načítavam kontaktné údaje zákazníka…</p>
               : <form key={`${editingMeasurement?.id ?? "new"}:${measurementDraftHydrationKey}`} className="measurement-form form-stack" onChange={(event) => saveMeasurementDraft(event.currentTarget)} onSubmit={(event) => void saveWorkOrderMeasurement(event, order, measurementCustomer)}>
               <div className="section-title-row"><div><h3>{measurementSavedRecordId ? "Záznam je uložený" : editingMeasurement ? "Upraviť zameranie" : "Nové zameranie"}</h3><p>{measurementSavedRecordId ? "Údaje sú uložené. Môžete zopakovať odoslanie alebo stiahnuť súbor." : order?.status === "DONE" ? "Záznamy dokončenej zákazky možno stiahnuť, ale nie upravovať." : "Vyplňte technické údaje a rozmery jednotlivých priestorov. Rozpracované údaje sa automaticky ukladajú do tohto zariadenia."}</p></div></div>
+              {measurementCreatesCustomer && <div className="form-grid measurement-new-customer-fields">
+                <label className="field"><span>Meno zákazníka *</span><input name="measurement_new_customer_name" minLength={2} maxLength={160} autoComplete="name" defaultValue={measurementDraft?.values.measurement_new_customer_name ?? ""} required disabled={busy || Boolean(measurementSavedRecordId)} /></label>
+                <label className="field"><span>Lokalita <small>voliteľná</small></span><input name="measurement_new_customer_location" minLength={2} maxLength={250} defaultValue={measurementDraft?.values.measurement_new_customer_location ?? ""} placeholder="Neuvedené" disabled={busy || Boolean(measurementSavedRecordId)} /></label>
+                {isCompanyOwner && <label className="field"><span>Obchodník</span><select name="measurement_new_customer_salesperson_id" defaultValue={defaultMeasurementSalespersonId} required disabled={busy || Boolean(measurementSavedRecordId)}>
+                  {activeSalespeople.map((salesperson) => <option key={salesperson.user_id} value={salesperson.user_id}>{salesperson.full_name || salesperson.email}</option>)}
+                </select></label>}
+              </div>}
               <fieldset className="measurement-fieldset" disabled={busy || measurementLoading || Boolean(measurementSavedRecordId)}>
                 <div className="form-grid">
                   {fieldsForMeasurement.filter((field) => field.active && field.scope === "measurement").map((field) => {
