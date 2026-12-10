@@ -738,7 +738,7 @@ export function App() {
   const [workOrderCustomerMatches, setWorkOrderCustomerMatches] = useState<WorkOrderCustomerMatch[]>([]);
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>([""]);
   const [calendarExpanded, setCalendarExpanded] = useState(false);
-  const [calendarEmployeeFilter, setCalendarEmployeeFilter] = useState("ALL");
+  const [calendarEmployeeFilter, setCalendarEmployeeFilter] = useState("MINE");
   const [calendarDisplayMode, setCalendarDisplayMode] = useState<"COMPACT" | "DETAIL">(() => (
     window.localStorage.getItem("workena-calendar-display-mode") === "DETAIL" ? "DETAIL" : "COMPACT"
   ));
@@ -808,6 +808,10 @@ export function App() {
   }, [calendarDisplayMode]);
 
   useEffect(() => {
+    if (page === "workOrders") setCalendarEmployeeFilter("MINE");
+  }, [page, companyId]);
+
+  useEffect(() => {
     const updateAttendanceClock = () => setAttendanceNow(Date.now());
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") updateAttendanceClock();
@@ -852,7 +856,7 @@ export function App() {
   const defaultMeasurementSalespersonId = activeMembership?.is_salesperson
     ? session?.user.id ?? ""
     : activeSalespeople[0]?.user_id ?? "";
-  const canFilterEmployeeCalendar = isCompanyOwner || isSalesLead;
+  const canFilterEmployeeCalendar = isManager || isSalesLead;
   const canManageAttendance = isManager || isInstallationLead || activeMembership?.role === "ACCOUNTANT";
   const selectedEntry = entries.find((entry) => entry.id === selectedId) ?? null;
   const visibleCustomers = useMemo(() => {
@@ -5568,6 +5572,10 @@ export function App() {
         : [order.assignee_id];
       return assigneeIds.some((userId) => roster.some((member) => member.user_id === userId && member.is_salesperson));
     };
+    const calendarFilterUserId = calendarEmployeeFilter === "MINE" ? session?.user.id : calendarEmployeeFilter;
+    const includesCalendarUser = (userId: string) => canFilterEmployeeCalendar
+      ? calendarEmployeeFilter === "ALL" || userId === calendarFilterUserId
+      : userId === session?.user.id;
     const categories = canViewCompanyWorkOrders
       ? [
         { id: "SENT", label: "Poslané zamestnancom", count: workOrders.filter((order) => order.status !== "DONE" && (order.assignees ?? []).some((assignment) => !assignment.accepted_at && !assignment.declined_at)).length },
@@ -5655,9 +5663,7 @@ export function App() {
           .map((assignment) => assignment.user_id)
         : [order.assignee_id];
       return [...new Set(assigneeIds)]
-        .filter((userId) => canViewCompanyWorkOrders
-          ? calendarEmployeeFilter === "ALL" || calendarEmployeeFilter === userId
-          : userId === session?.user.id)
+        .filter(includesCalendarUser)
         .map((userId) => ({
           order,
           userId,
@@ -5683,8 +5689,7 @@ export function App() {
       if (request.status !== "APPROVED") return false;
       const member = roster.find((person) => person.user_id === request.user_id);
       if (!member || !(member.role === "EMPLOYEE" || member.is_employee)) return false;
-      return (isCompanyOwner || request.user_id === session?.user.id)
-        && (!canFilterEmployeeCalendar || calendarEmployeeFilter === "ALL" || calendarEmployeeFilter === request.user_id);
+      return (isManager || request.user_id === session?.user.id) && includesCalendarUser(request.user_id);
     });
     const calendarMonthStart = new Date(`${workOrderMonth}-01T12:00:00`);
     const calendarOffset = (calendarMonthStart.getDay() + 6) % 7;
@@ -6098,10 +6103,11 @@ export function App() {
           {calendarVisible && googleCalendarConnected && <div className="calendar-legend">
             <span className="calendar-legend-item"><i className="calendar-google-event-swatch" />Osobné udalosti z Google Kalendára</span>
           </div>}
-          {calendarVisible && canFilterEmployeeCalendar && calendarEmployees.length > 0 && <div className="calendar-legend" aria-label="Farby zákaziek podľa zamestnanca">
-            <label className="calendar-employee-filter"><span>Zamestnanec</span><select value={calendarEmployeeFilter} onChange={(event) => setCalendarEmployeeFilter(event.target.value)}>
-              <option value="ALL">Všetci zamestnanci</option>
-              {calendarEmployees.map(({ userId, member }) => <option key={userId} value={userId}>{member?.full_name || member?.email}</option>)}
+          {calendarVisible && canFilterEmployeeCalendar && <div className="calendar-legend" aria-label="Farby zákaziek podľa zamestnanca">
+            <label className="calendar-employee-filter"><span>Kalendár</span><select value={calendarEmployeeFilter} onChange={(event) => setCalendarEmployeeFilter(event.target.value)}>
+              <option value="MINE">Môj kalendár</option>
+              <option value="ALL">Všetky kalendáre</option>
+              {calendarEmployees.filter(({ userId }) => userId !== session?.user.id).map(({ userId, member }) => <option key={userId} value={userId}>{member?.full_name || member?.email}</option>)}
             </select></label>
             {calendarEmployees.map(({ userId, member }) => <span className="calendar-legend-item" key={userId}>
               <i style={getCalendarEmployeeColor(userId)} />
