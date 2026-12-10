@@ -54,7 +54,7 @@ import { filterCustomers } from "./lib/customerFilters";
 import { snapshotMeasurementFields } from "./lib/measurementFields";
 
 type WorkspaceMembership = Membership & { company: Company };
-type Page = "dashboard" | "attendance" | "workOrders" | "customers" | "trips" | "reports" | "team" | "history" | "profile" | "terms" | "privacy" | "admin";
+type Page = "dashboard" | "attendance" | "workOrders" | "measurements" | "customers" | "trips" | "reports" | "team" | "history" | "profile" | "terms" | "privacy" | "admin";
 type PhotoView = Photo & { url: string };
 type GoogleCalendarDisplayEvent = {
   id: string;
@@ -4933,8 +4933,7 @@ export function App() {
                         setMeasurementSpaceModes({ 0: "dimensions" });
                         setSelectedMeasurementOrderId(measuredOrder?.id ?? null);
                         setSelectedMeasurementCustomerId(measuredOrder ? null : customer.id);
-                        setWorkOrderTab("MEASUREMENTS");
-                        setPage("workOrders");
+                        setPage("measurements");
                       }}
                     ><Ruler size={13} /> Zameranie</button>}
                     {canEditCustomer && <><button className="button button-outline button-small" onClick={() => { setEditingCustomer(customer); setError(""); setNotice(""); setShowCustomerForm(true); }}><Pencil size={13} /> Upraviť</button><button className="button button-danger button-small" disabled={busy} onClick={() => void deleteCustomer(customer)}><Trash2 size={13} /> Vymazať</button></>}
@@ -4948,6 +4947,7 @@ export function App() {
   };
 
   const renderWorkOrders = () => {
+    const isMeasurementsPage = page === "measurements";
     const employees = roster.filter((member) => member.active && (member.role === "EMPLOYEE" || member.is_employee));
     const measurementOrders = workOrders.filter((order) => order.status !== "DONE" && (canViewCompanyWorkOrders || (order.assignees ?? []).some(
       (assignment) => assignment.user_id === session?.user.id && assignment.accepted_at && !assignment.declined_at,
@@ -4972,20 +4972,18 @@ export function App() {
         { id: "ACCEPTED", label: "Prijaté", count: workOrders.filter((order) => order.status === "ASSIGNED" && (order.assignees ?? []).some((assignment) => assignment.accepted_at && !assignment.declined_at)).length },
         { id: "WORKING", label: "Pracuje sa", count: workOrders.filter((order) => ["IN_PROGRESS", "WORKING"].includes(order.status) || order.status === "MEASURED" && !measuredBySalesperson(order)).length },
         { id: "DONE", label: "Vybavené", count: workOrders.filter((order) => order.status === "DONE" || measuredBySalesperson(order)).length },
-        { id: "MEASUREMENTS", label: "Zamerania", count: workOrders.filter((order) => workOrderMeasurementIds.includes(order.id)).length + measurementCustomers.length },
       ]
       : [
         { id: "SENT", label: "Pridelené", count: workOrders.filter((order) => (order.assignees ?? []).some((assignment) => assignment.user_id === session?.user.id && !assignment.accepted_at && !assignment.declined_at)).length },
         { id: "MINE", label: "Moje", count: workOrders.filter((order) => (order.assignees ?? []).some((assignment) => assignment.user_id === session?.user.id && assignment.accepted_at && !assignment.declined_at) && order.status !== "DONE" && !(activeMembership?.is_salesperson && order.status === "MEASURED")).length },
         { id: "RETURNED", label: "Odmietnuté", count: workOrders.filter((order) => (order.assignees ?? []).some((assignment) => assignment.user_id === session?.user.id && assignment.declined_at)).length },
         { id: "DONE", label: "Vybavené", count: workOrders.filter((order) => ((order.assignees ?? []).some((assignment) => assignment.user_id === session?.user.id && !assignment.declined_at) && order.status === "DONE") || (activeMembership?.is_salesperson && (order.assignees ?? []).some((assignment) => assignment.user_id === session?.user.id && assignment.accepted_at && !assignment.declined_at) && order.status === "MEASURED")).length },
-        { id: "MEASUREMENTS", label: "Zamerania", count: workOrders.filter((order) => workOrderMeasurementIds.includes(order.id)).length + measurementCustomers.length },
       ];
     const filteredWorkOrders = workOrders.filter((order) => {
       const currentAssignment = (order.assignees ?? []).find((assignment) => assignment.user_id === session?.user.id);
+      if (isMeasurementsPage) return workOrderMeasurementIds.includes(order.id);
       if (workOrderDateFilter && order.due_date !== workOrderDateFilter) return false;
       if (workOrderTab === "ALL") return true;
-      if (workOrderTab === "MEASUREMENTS") return workOrderMeasurementIds.includes(order.id);
       if (workOrderTab === "SENT") return canViewCompanyWorkOrders
         ? order.status !== "DONE" && (order.assignees ?? []).some((assignment) => !assignment.accepted_at && !assignment.declined_at)
         : Boolean(currentAssignment && !currentAssignment.accepted_at && !currentAssignment.declined_at);
@@ -5187,16 +5185,16 @@ export function App() {
     return (
       <section className="content-page">
         <header className="dashboard-title-row">
-          <div><span className="eyebrow">PRÁCA V TERÉNE</span><h1>Zákazky</h1><p>Priraďovanie, termíny a priebeh práce na jednotlivých zákazkách.</p></div>
+          <div><span className="eyebrow">{isMeasurementsPage ? "SAMOSTATNÁ EVIDENCIA" : "PRÁCA V TERÉNE"}</span><h1>{isMeasurementsPage ? "Zamerania" : "Zákazky"}</h1><p>{isMeasurementsPage ? "Technické zamerania zákaziek a samostatné zamerania zákazníkov." : "Priraďovanie, termíny a priebeh práce na jednotlivých zákazkách."}</p></div>
           <div className="calendar-heading-actions">
-            <button className="button button-primary" onClick={() => setShowWorkOrderForm(true)}><Plus size={16} /> Nová zákazka</button>
+            {!isMeasurementsPage && <button className="button button-primary" onClick={() => setShowWorkOrderForm(true)}><Plus size={16} /> Nová zákazka</button>}
           </div>
         </header>
-        <nav className="work-order-tabs" aria-label="Podkarty zákaziek">
+        {!isMeasurementsPage && <nav className="work-order-tabs" aria-label="Podkarty zákaziek">
           {categories.map((category) => <button key={category.id} type="button" className={`work-order-tab ${workOrderTab === category.id ? "active" : ""}`} onClick={() => setWorkOrderTab(category.id)}>
             <span>{category.label}</span><b>{category.count}</b>
           </button>)}
-        </nav>
+        </nav>}
         {showMeasurementPicker && <div className="modal-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setShowMeasurementPicker(false);
         }}>
@@ -5231,7 +5229,7 @@ export function App() {
             </div>
           </section>
         </div>}
-        {showWorkOrderForm && <div className="modal-backdrop" onMouseDown={(event) => {
+        {!isMeasurementsPage && showWorkOrderForm && <div className="modal-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setShowWorkOrderForm(false);
         }}>
           <section className="panel work-order-create-panel work-order-create-modal" role="dialog" aria-modal="true" aria-labelledby="new-work-order-title">
@@ -5270,7 +5268,7 @@ export function App() {
           </section>
         </div>}
         <section className="records-section">
-          {workOrderTab === "MEASUREMENTS" && <div className="panel measurement-focus-card">
+          {isMeasurementsPage && <div className="panel measurement-focus-card">
             <div className="measurement-focus-heading">
               <div><span className="eyebrow">PANEL ZAMERANIA</span><h2>Zamerania</h2><p>Vytvorte nové zameranie alebo otvorte uložené záznamy k zákazkám a zákazníkom.</p></div>
               <button type="button" className="button button-primary" onClick={() => {
@@ -5313,6 +5311,7 @@ export function App() {
               </div>
             </div>}
           </div>}
+          {!isMeasurementsPage && <>
           <div className="section-title-row">
             <div><h2><CalendarDays size={17} /> Kalendár zákaziek</h2><p>Aktívne zákazky a schválené neprítomnosti. V mobile sa zobrazujú nadchádzajúce aj nevybavené zákazky po termíne.</p></div>
             <div className="calendar-heading-actions">
@@ -5438,7 +5437,9 @@ export function App() {
               {googleCalendarEventsError && <p className="form-error" role="alert">{googleCalendarEventsError}</p>}
             </div>}
           </section>}
+          </>}
         </section>
+        {!isMeasurementsPage && <>
         {workOrderPopupId && <div className="modal-backdrop work-order-modal-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget) {
             setWorkOrderPopupId(null);
@@ -5608,6 +5609,7 @@ export function App() {
               </article>;
             })}</div>}
         </section>
+        </>}
       {(selectedMeasurementOrderId || selectedMeasurementCustomerId) && (() => {
         const order = selectedMeasurementOrderId
           ? workOrders.find((workOrder) => workOrder.id === selectedMeasurementOrderId) ?? null
@@ -6402,7 +6404,7 @@ export function App() {
           <button className={`nav-link ${page === "dashboard" ? "active" : ""}`} onClick={() => { setPage("dashboard"); setSelectedId(null); }}><LayoutDashboard size={18} /> Prehľad</button>
           <button className={`nav-link ${page === "attendance" ? "active" : ""}`} onClick={() => { setPage("attendance"); setError(""); }}><Clock3 size={18} /> Dochádzka</button>
           <button className={`nav-link ${page === "workOrders" ? "active" : ""}`} onClick={() => { setPage("workOrders"); setError(""); setNotice(""); }}><ClipboardList size={18} /> Zákazky</button>
-          <button className={`nav-link measurement-nav-link ${page === "workOrders" && workOrderTab === "MEASUREMENTS" ? "active" : ""}`} aria-current={page === "workOrders" && workOrderTab === "MEASUREMENTS" ? "page" : undefined} onClick={() => { setWorkOrderTab("MEASUREMENTS"); setPage("workOrders"); setError(""); setNotice(""); }}><Ruler size={19} /><span><strong>Zamerania</strong><small>Merania zákaziek a zákazníkov</small></span></button>
+          <button className={`nav-link measurement-nav-link ${page === "measurements" ? "active" : ""}`} aria-current={page === "measurements" ? "page" : undefined} onClick={() => { setPage("measurements"); setError(""); setNotice(""); }}><Ruler size={19} /><span><strong>Zamerania</strong><small>Merania zákaziek a zákazníkov</small></span></button>
           {canAccessCustomers && <button className={`nav-link ${page === "customers" ? "active" : ""}`} onClick={() => { setPage("customers"); setError(""); setNotice(""); }}><Users size={18} /> Zákazníci</button>}
           <button className={`nav-link ${page === "trips" ? "active" : ""}`} onClick={() => { setPage("trips"); setError(""); setTripNotice(""); }}><MapPin size={18} /> Výkaz jázd</button>
           {canManageAttendance && <button className={`nav-link ${page === "reports" ? "active" : ""}`} onClick={() => { setPage("reports"); setError(""); }}><Download size={18} /> Exporty a reporty</button>}
@@ -6474,7 +6476,7 @@ export function App() {
                 <button className="button button-primary" disabled={busy}>{busy ? "Vytváram…" : "Vytvoriť firmu"}</button>
               </form>
             </section>
-          ) : page === "attendance" ? renderAttendance() : page === "workOrders" ? renderWorkOrders() : page === "customers" && canAccessCustomers ? renderCustomers() : page === "trips" ? renderTrips() : page === "reports" && canManageAttendance ? renderReports() : page === "team" ? renderTeam() : page === "history" && isManager ? renderHistory() : page === "profile" ? renderProfile() : (
+          ) : page === "attendance" ? renderAttendance() : page === "workOrders" || page === "measurements" ? renderWorkOrders() : page === "customers" && canAccessCustomers ? renderCustomers() : page === "trips" ? renderTrips() : page === "reports" && canManageAttendance ? renderReports() : page === "team" ? renderTeam() : page === "history" && isManager ? renderHistory() : page === "profile" ? renderProfile() : (
             <div className="content-page">
               <header className="dashboard-title-row"><div><span className="eyebrow">PREHĽAD PRÁCE</span><h1>Dobrý deň, {profileName.split(" ")[0]}</h1><p>Tu je prehľad práce vo firme {activeMembership.company.name}.</p></div>{isEmployeeUser && <button className="button button-primary" onClick={() => { setEditingEntry(null); setPendingPhotos([]); setError(""); setShowEntryForm(true); }}><Plus size={16} /> Nový záznam</button>}</header>
               {renderCompanyJoinRequests()}
@@ -6665,7 +6667,7 @@ export function App() {
           <button className={`mobile-nav-link ${page === "workOrders" ? "active" : ""}`} aria-current={page === "workOrders" ? "page" : undefined} onClick={() => { setPage("workOrders"); setError(""); setNotice(""); }}>
             <ClipboardList size={19} /><span>Zákazky</span>
           </button>
-          <button className={`mobile-nav-link ${page === "workOrders" && workOrderTab === "MEASUREMENTS" ? "active" : ""}`} aria-current={page === "workOrders" && workOrderTab === "MEASUREMENTS" ? "page" : undefined} onClick={() => { setWorkOrderTab("MEASUREMENTS"); setPage("workOrders"); setError(""); setNotice(""); }}>
+          <button className={`mobile-nav-link ${page === "measurements" ? "active" : ""}`} aria-current={page === "measurements" ? "page" : undefined} onClick={() => { setPage("measurements"); setError(""); setNotice(""); }}>
             <Ruler size={19} /><span>Zamerania</span>
           </button>
           {canAccessCustomers && <button className={`mobile-nav-link ${page === "customers" ? "active" : ""}`} aria-current={page === "customers" ? "page" : undefined} onClick={() => { setPage("customers"); setError(""); setNotice(""); }}>
