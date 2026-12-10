@@ -972,13 +972,6 @@ button:disabled { opacity: .65; cursor: wait; }
 .workspace-switch > select { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--ink); background: transparent; font-size: 11px; font-weight: 600; }
 .workspace-switch > select:focus-visible { outline: 2px solid #88c1a2; outline-offset: 2px; }
 .side-nav .nav-link { width: 100%; border: 0; background: transparent; text-align: left; }
-.side-nav .nav-link.measurement-nav-link { min-height: 68px; margin: 5px 0; padding: 10px 12px; border: 1px solid #d7e8d9; border-radius: 12px; color: #2f6848; background: linear-gradient(135deg, #f3f9f2, #eaf5ec); box-shadow: 0 4px 12px #245a3010; }
-.side-nav .nav-link.measurement-nav-link > svg { flex: 0 0 auto; }
-.side-nav .nav-link.measurement-nav-link > span { display: grid; gap: 4px; }
-.side-nav .nav-link.measurement-nav-link strong { font-size: 13px; }
-.side-nav .nav-link.measurement-nav-link small { color: #68816c; font-size: 10px; font-weight: 500; }
-.side-nav .nav-link.measurement-nav-link:hover { border-color: #b7d5bc; background: linear-gradient(135deg, #edf7ec, #e1f0e5); }
-.side-nav .nav-link.measurement-nav-link.active { border-color: #9dc7a5; color: #205b3b; background: linear-gradient(135deg, #e6f4e7, #d9eddd); box-shadow: inset 3px 0 0 #347c60, 0 4px 12px #245a3010; }
 .record-title { padding: 0; border: 0; color: var(--ink); background: transparent; font-size: 13px; font-weight: 700; text-align: left; }
 .record-title:hover { color: var(--green); }
 .role-owner { color: #8068a5; background: #f1eef8; }
