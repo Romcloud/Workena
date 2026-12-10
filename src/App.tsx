@@ -6402,6 +6402,7 @@ export function App() {
           <button className={`nav-link ${page === "dashboard" ? "active" : ""}`} onClick={() => { setPage("dashboard"); setSelectedId(null); }}><LayoutDashboard size={18} /> Prehľad</button>
           <button className={`nav-link ${page === "attendance" ? "active" : ""}`} onClick={() => { setPage("attendance"); setError(""); }}><Clock3 size={18} /> Dochádzka</button>
           <button className={`nav-link ${page === "workOrders" ? "active" : ""}`} onClick={() => { setPage("workOrders"); setError(""); setNotice(""); }}><ClipboardList size={18} /> Zákazky</button>
+          <button className={`nav-link measurement-nav-link ${page === "workOrders" && workOrderTab === "MEASUREMENTS" ? "active" : ""}`} aria-current={page === "workOrders" && workOrderTab === "MEASUREMENTS" ? "page" : undefined} onClick={() => { setWorkOrderTab("MEASUREMENTS"); setPage("workOrders"); setError(""); setNotice(""); }}><Ruler size={19} /><span><strong>Zamerania</strong><small>Merania zákaziek a zákazníkov</small></span></button>
           {canAccessCustomers && <button className={`nav-link ${page === "customers" ? "active" : ""}`} onClick={() => { setPage("customers"); setError(""); setNotice(""); }}><Users size={18} /> Zákazníci</button>}
           <button className={`nav-link ${page === "trips" ? "active" : ""}`} onClick={() => { setPage("trips"); setError(""); setTripNotice(""); }}><MapPin size={18} /> Výkaz jázd</button>
           {canManageAttendance && <button className={`nav-link ${page === "reports" ? "active" : ""}`} onClick={() => { setPage("reports"); setError(""); }}><Download size={18} /> Exporty a reporty</button>}
@@ -6663,6 +6664,9 @@ export function App() {
           </button>
           <button className={`mobile-nav-link ${page === "workOrders" ? "active" : ""}`} aria-current={page === "workOrders" ? "page" : undefined} onClick={() => { setPage("workOrders"); setError(""); setNotice(""); }}>
             <ClipboardList size={19} /><span>Zákazky</span>
+          </button>
+          <button className={`mobile-nav-link ${page === "workOrders" && workOrderTab === "MEASUREMENTS" ? "active" : ""}`} aria-current={page === "workOrders" && workOrderTab === "MEASUREMENTS" ? "page" : undefined} onClick={() => { setWorkOrderTab("MEASUREMENTS"); setPage("workOrders"); setError(""); setNotice(""); }}>
+            <Ruler size={19} /><span>Zamerania</span>
           </button>
           {canAccessCustomers && <button className={`mobile-nav-link ${page === "customers" ? "active" : ""}`} aria-current={page === "customers" ? "page" : undefined} onClick={() => { setPage("customers"); setError(""); setNotice(""); }}>
             <Users size={19} /><span>Zákazníci</span>
