@@ -53,7 +53,7 @@ import { PushNotificationSettings, removeDevicePushSubscription } from "./PushNo
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, supabaseConfigurationError } from "./lib/supabase";
-import type { AbsenceRequest, AbsenceStatus, AbsenceType, AdminCompanyRow, AttendanceBreak, AttendanceShift, Company, CompanyJoinRequest, CompanyPlan, CompanySearchResult, Customer, CustomerStatus, EntryStatus, MeasurementCustomFields, MeasurementField, MeasurementType, Membership, PaymentPlan, PaymentRequest, Photo, Role, TeamAnnouncement, VehicleTrip, WorkEntry, WorkOrder, WorkOrderAssignment, WorkOrderMeasurement, WorkOrderMeasurementWindow, WorkOrderPhoto, WorkOrderStatus, WorkOrderType } from "./lib/types";
+import type { AbsenceRequest, AbsenceStatus, AbsenceType, AdminCompanyRow, AttendanceBreak, AttendanceShift, Company, CompanyJoinRequest, CompanyPlan, CompanySearchResult, Customer, CustomerStatus, EntryStatus, MeasurementCustomFields, MeasurementField, MeasurementType, Membership, PaymentPlan, PaymentRequest, Photo, Role, TeamAnnouncement, VehicleTrip, WorkEntry, WorkOrder, WorkOrderAssignment, WorkOrderMeasurement, WorkOrderMeasurementPhoto, WorkOrderMeasurementWindow, WorkOrderPhoto, WorkOrderStatus, WorkOrderType } from "./lib/types";
 import { TermsOfService } from "./TermsOfService";
 import { PrivacyPolicy } from "./PrivacyPolicy";
 import { GOOGLE_SHEETS_APPS_SCRIPT } from "./lib/googleSheetsAppsScript";
@@ -86,6 +86,7 @@ const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 const MAX_PHOTOS = 10;
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const WORK_ORDER_PHOTO_BUCKET = "work-order-photos";
+const WORK_ORDER_MEASUREMENT_PHOTO_BUCKET = "work-order-measurement-photos";
 const ABSENCE_ATTACHMENT_BUCKET = "absence-attachments";
 const GOPAY_TEST_MODE = import.meta.env.VITE_GOPAY_TEST_MODE === "true";
 const PAYMENT_IBAN = "SK5811000000002948309028";
@@ -145,6 +146,7 @@ const PLAN_FEATURE_NOTES: Record<CompanyPlan, string> = {
 };
 
 type WorkOrderPhotoView = WorkOrderPhoto & { url: string };
+type WorkOrderMeasurementPhotoView = WorkOrderMeasurementPhoto & { url: string };
 type WorkOrderPhotoFiles = Record<string, { BEFORE: File[]; AFTER: File[] }>;
 const MEASUREMENT_CONTROL_TYPES = [
   { value: "MANUAL", label: "Manuál" },
@@ -651,6 +653,8 @@ export function App() {
   } | null>(null);
   const [measurementSavedRecordId, setMeasurementSavedRecordId] = useState<string | null>(null);
   const [editingMeasurement, setEditingMeasurement] = useState<WorkOrderMeasurement | null>(null);
+  const [measurementPhotos, setMeasurementPhotos] = useState<WorkOrderMeasurementPhotoView[]>([]);
+  const [pendingMeasurementPhotos, setPendingMeasurementPhotos] = useState<File[]>([]);
   const [measurementDraft, setMeasurementDraft] = useState<MeasurementDraft | null>(null);
   const [measurementDraftHydrationKey, setMeasurementDraftHydrationKey] = useState("");
   const [measurementWindowIndexes, setMeasurementWindowIndexes] = useState<number[]>([0]);
@@ -732,11 +736,15 @@ export function App() {
   const [measurementSearch, setMeasurementSearch] = useState("");
   const [calendarVisible, setCalendarVisible] = useState(true);
   const [showCompletedCalendarOrders, setShowCompletedCalendarOrders] = useState(false);
+  const [googleCalendarEventsVisible, setGoogleCalendarEventsVisible] = useState(() => (
+    window.localStorage.getItem("workena-google-calendar-events-visible") !== "false"
+  ));
   const [showWorkOrderForm, setShowWorkOrderForm] = useState(false);
   const [workOrderCustomerSearch, setWorkOrderCustomerSearch] = useState("");
   const [workOrderSelectedCustomerId, setWorkOrderSelectedCustomerId] = useState("");
   const [workOrderCustomerMatches, setWorkOrderCustomerMatches] = useState<WorkOrderCustomerMatch[]>([]);
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>([""]);
+  const [editingAssigneeIds, setEditingAssigneeIds] = useState<string[]>([]);
   const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [calendarEmployeeFilter, setCalendarEmployeeFilter] = useState("MINE");
   const [calendarDisplayMode, setCalendarDisplayMode] = useState<"COMPACT" | "DETAIL">(() => (
@@ -794,6 +802,7 @@ export function App() {
   const workOrdersCompany = useRef("");
   const customerTableDragRef = useRef<{ pointerId: number; startX: number; scrollLeft: number; moved: boolean } | null>(null);
   const workOrderPhotosRequest = useRef(0);
+  const measurementPhotosRequest = useRef(0);
   const vehicleTripsRequest = useRef(0);
   const absenceRequestsRequest = useRef(0);
   const adminCompaniesRequest = useRef(0);
@@ -806,6 +815,10 @@ export function App() {
   useEffect(() => {
     window.localStorage.setItem("workena-calendar-display-mode", calendarDisplayMode);
   }, [calendarDisplayMode]);
+
+  useEffect(() => {
+    window.localStorage.setItem("workena-google-calendar-events-visible", String(googleCalendarEventsVisible));
+  }, [googleCalendarEventsVisible]);
 
   useEffect(() => {
     if (page === "workOrders") setCalendarEmployeeFilter("MINE");
@@ -1104,6 +1117,8 @@ export function App() {
       setMeasurementCustomerIds([]);
       setSelectedMeasurementOrderId(null);
       setWorkOrderMeasurements([]);
+      setMeasurementPhotos([]);
+      setPendingMeasurementPhotos([]);
       setWorkOrderPhotos([]);
       setPendingWorkOrderPhotos({});
       setVehicleTrips([]);
@@ -1483,6 +1498,35 @@ export function App() {
     void loadMeasurements();
     return () => { active = false; };
   }, [client, selectedMeasurementCustomerId, selectedMeasurementOrderId]);
+
+  const refreshMeasurementPhotos = useCallback(async (measurementIds: string[]) => {
+    if (!client) return;
+    const request = ++measurementPhotosRequest.current;
+    if (measurementIds.length === 0) {
+      setMeasurementPhotos([]);
+      return;
+    }
+    const { data, error: photosError } = await client
+      .from("work_order_measurement_photos")
+      .select("*")
+      .in("measurement_id", measurementIds)
+      .order("created_at");
+    if (photosError) throw photosError;
+    if (request !== measurementPhotosRequest.current) return;
+    const views = await Promise.all(((data ?? []) as WorkOrderMeasurementPhoto[]).map(async (photo) => {
+      const { data: signed, error: signedError } = await client.storage
+        .from(WORK_ORDER_MEASUREMENT_PHOTO_BUCKET)
+        .createSignedUrl(photo.storage_path, 60 * 60);
+      if (signedError) throw signedError;
+      return { ...photo, url: signed.signedUrl };
+    }));
+    if (request === measurementPhotosRequest.current) setMeasurementPhotos(views);
+  }, [client]);
+
+  useEffect(() => {
+    void refreshMeasurementPhotos(workOrderMeasurements.map((measurement) => measurement.id))
+      .catch((reason: unknown) => setError(`Fotografie zamerania sa nepodarilo načítať: ${errorText(reason)}`));
+  }, [refreshMeasurementPhotos, workOrderMeasurements]);
 
   useEffect(() => {
     let active = true;
@@ -3007,6 +3051,21 @@ export function App() {
     event.preventDefault();
     if (!client) return;
     const form = new FormData(event.currentTarget);
+    const assigneeIds = canAssignWorkOrders && order.status !== "DONE" && form.has("assignee_ids")
+      ? form.getAll("assignee_ids").map(String).filter(Boolean)
+      : null;
+    if (assigneeIds && (assigneeIds.length === 0 || new Set(assigneeIds).size !== assigneeIds.length)) {
+      setError("Vyberte aspoň jedného pracovníka a odstráňte prípadné duplicity.");
+      return;
+    }
+    const currentAssigneeIds = (order.assignees ?? [])
+      .filter((assignment) => !assignment.declined_at && !assignment.reassigned_at)
+      .map((assignment) => assignment.user_id);
+    const assigneeIdsChanged = Boolean(assigneeIds && (
+      assigneeIds.length !== currentAssigneeIds.length
+      || assigneeIds[0] !== currentAssigneeIds[0]
+      || assigneeIds.some((userId) => !currentAssigneeIds.includes(userId))
+    ));
     const timeToArrange = form.get("time_to_arrange") === "on";
     const startsAt = timeToArrange ? "" : String(form.get("starts_at") ?? "");
     const endsAt = timeToArrange ? "" : String(form.get("ends_at") ?? "");
@@ -3027,6 +3086,7 @@ export function App() {
         p_starts_at: startsAt || null,
         p_ends_at: endsAt || null,
         p_time_to_arrange: timeToArrange,
+        p_assignee_ids: assigneeIdsChanged ? assigneeIds : null,
       });
       if (saveError) throw saveError;
       await refreshWorkOrders();
@@ -3325,6 +3385,16 @@ export function App() {
         setMeasurementSavedRecordId(measurementId);
       }
 
+      if (pendingMeasurementPhotos.length) {
+        if (!measurement) throw new Error("Záznam zamerania sa nepodarilo načítať pre pripojenie fotografií.");
+        const uploadError = await uploadMeasurementPhotos(measurement.id, pendingMeasurementPhotos);
+        if (uploadError) throw new Error(uploadError);
+        await refreshMeasurementPhotos([...new Set([
+          ...workOrderMeasurements.map((record) => record.id),
+          measurement.id,
+        ])]);
+      }
+
       if (customerCreatedInThisSave && createdCustomer
         && (isCompanyOwner || (createdCustomer.salesperson_id === session.user.id && googleSheetsConnection?.connected))) {
         setGoogleSheetsBusy(true);
@@ -3375,6 +3445,7 @@ export function App() {
       setMeasurementSavedRecordId(null);
       setEditingMeasurement(null);
       setMeasurementSpaceModes({});
+      setPendingMeasurementPhotos([]);
     } catch (reason: unknown) {
       setError(errorText(reason));
     } finally {
@@ -3387,6 +3458,7 @@ export function App() {
       setError("Najskôr vyberte typ zamerania.");
       return;
     }
+    setPendingMeasurementPhotos([]);
     if (measurementPickerMode === "NEW_CUSTOMER") {
       if (!canCreateMeasurementCustomer) {
         setError("Na vytvorenie zákazníka musí byť v tíme aktívny obchodník.");
@@ -4347,6 +4419,56 @@ export function App() {
           [phase]: (current[workOrderId]?.[phase] ?? []).filter((pending) => pending !== file),
         },
       }));
+    }
+    return null;
+  };
+
+  const chooseMeasurementPhotos = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!files.length) return;
+    if (files.some((file) => !PHOTO_TYPES.includes(file.type) || file.size < 1 || file.size > MAX_PHOTO_BYTES)) {
+      setError("Povolené sú JPG, PNG alebo WebP s veľkosťou do 8 MB na fotografiu.");
+      return;
+    }
+    const measurementId = measurementSavedRecordId ?? editingMeasurement?.id;
+    const existingCount = measurementId
+      ? measurementPhotos.filter((photo) => photo.measurement_id === measurementId).length
+      : 0;
+    if (existingCount + pendingMeasurementPhotos.length + files.length > MAX_PHOTOS) {
+      setError(`K jednému zameraniu môžete pridať najviac ${MAX_PHOTOS} fotografií.`);
+      return;
+    }
+    setError("");
+    setPendingMeasurementPhotos((current) => [...current, ...files]);
+  };
+
+  const uploadMeasurementPhotos = async (measurementId: string, files: File[]): Promise<string | null> => {
+    if (!client || !activeMembership) return "Firemný priestor nie je dostupný.";
+    const photoCount = measurementPhotos.filter((photo) => photo.measurement_id === measurementId).length;
+    if (photoCount + files.length > MAX_PHOTOS) return `K jednému zameraniu môžete pridať najviac ${MAX_PHOTOS} fotografií.`;
+    for (const file of files) {
+      const extension = file.type === "image/jpeg" ? "jpg" : file.type.split("/")[1];
+      const path = `${activeMembership.company_id}/${measurementId}/${crypto.randomUUID()}.${extension}`;
+      const { error: uploadError } = await client.storage.from(WORK_ORDER_MEASUREMENT_PHOTO_BUCKET).upload(path, file, {
+        contentType: file.type,
+        upsert: false,
+      });
+      if (uploadError) return `Fotografiu „${file.name}“ sa nepodarilo nahrať: ${uploadError.message}`;
+
+      const { error: metadataError } = await client.rpc("add_work_order_measurement_photo", {
+        p_measurement_id: measurementId,
+        p_storage_path: path,
+        p_file_name: file.name.slice(0, 255),
+        p_mime_type: file.type,
+        p_size_bytes: file.size,
+      });
+      if (metadataError) {
+        const { error: cleanupError } = await client.storage.from(WORK_ORDER_MEASUREMENT_PHOTO_BUCKET).remove([path]);
+        const cleanupStatus = cleanupError ? ` Nahratý súbor sa nepodarilo odstrániť z úložiska: ${cleanupError.message}` : "";
+        return `Fotografiu „${file.name}“ sa nepodarilo pripojiť k zameraniu: ${metadataError.message}.${cleanupStatus}`;
+      }
+      setPendingMeasurementPhotos((current) => current.filter((pending) => pending !== file));
     }
     return null;
   };
@@ -5534,6 +5656,7 @@ export function App() {
                       onClick={() => {
                         setError("");
                         setNotice("");
+                        setPendingMeasurementPhotos([]);
                         setMeasurementSavedRecordId(null);
                         setEditingMeasurement(null);
                         setMeasurementWindowIndexes([0]);
@@ -5707,7 +5830,9 @@ export function App() {
     });
     const visibleCalendarWorkOrderIds = new Set(calendarOrders.map(({ order }) => order.id));
     const displayedGoogleCalendarEvents = googleCalendarEventsMonth === workOrderMonth
-      ? googleCalendarEvents.filter((event) => !event.workOrderId || !visibleCalendarWorkOrderIds.has(event.workOrderId))
+      ? googleCalendarEventsVisible
+        ? googleCalendarEvents.filter((event) => !event.workOrderId || !visibleCalendarWorkOrderIds.has(event.workOrderId))
+        : []
       : [];
     const getCalendarDayItems = (day: string) => {
       const dayOrders = calendarOrders.filter(({ order }) => order.due_date === day);
@@ -5991,6 +6116,7 @@ export function App() {
                 <button type="button" className="button button-primary" onClick={() => {
                 setMeasurementPickerMode("ORDER");
                 setMeasurementPickerTargetId("");
+                  setPendingMeasurementPhotos([]);
                   setMeasurementCreatesCustomer(false);
                   setMeasurementCreatedCustomer(null);
                 setShowMeasurementTypeSettings(false);
@@ -6000,6 +6126,7 @@ export function App() {
                 {canCreateMeasurementCustomer && <button type="button" className="button button-outline" onClick={() => {
                   setMeasurementPickerMode("NEW_CUSTOMER");
                   setMeasurementPickerTargetId("");
+                  setPendingMeasurementPhotos([]);
                   setMeasurementCreatesCustomer(false);
                   setMeasurementCreatedCustomer(null);
                   setShowMeasurementTypeSettings(false);
@@ -6048,6 +6175,7 @@ export function App() {
                   onClick={() => {
                     setSelectedMeasurementOrderId(null);
                     setSelectedMeasurementCustomerId(customer.id);
+                    setPendingMeasurementPhotos([]);
                     setEditingMeasurement(null);
                     setMeasurementSavedRecordId(null);
                     setMeasurementWindowIndexes([0]);
@@ -6098,13 +6226,16 @@ export function App() {
                 <button type="button" className={`button button-small ${showCompletedCalendarOrders ? "button-primary" : "button-outline"}`} aria-pressed={showCompletedCalendarOrders} onClick={() => setShowCompletedCalendarOrders((visible) => !visible)}>
                   <CheckCircle2 size={14} /> {showCompletedCalendarOrders ? "Skryť dokončené" : "Zobraziť dokončené"}
                 </button>
+                {googleCalendarConnected && <button type="button" className="button button-outline button-small" aria-pressed={googleCalendarEventsVisible} onClick={() => setGoogleCalendarEventsVisible((visible) => !visible)}>
+                  {googleCalendarEventsVisible ? <><EyeOff size={14} /> Skryť osobný kalendár</> : <><Eye size={14} /> Zobraziť osobný kalendár</>}
+                </button>}
                 <button type="button" className="button button-outline button-small calendar-expand-toggle" aria-pressed={calendarExpanded} onClick={() => setCalendarExpanded((expanded) => !expanded)}>
                   {calendarExpanded ? <><Minimize2 size={14} /> Zmenšiť kalendár</> : <><Maximize2 size={14} /> Zväčšiť kalendár</>}
                 </button>
               </div>
             </div>
           </div>
-          {calendarVisible && googleCalendarConnected && <div className="calendar-legend">
+          {calendarVisible && googleCalendarConnected && googleCalendarEventsVisible && <div className="calendar-legend">
             <span className="calendar-legend-item"><i className="calendar-google-event-swatch" />Osobné udalosti z Google Kalendára</span>
           </div>}
           {calendarVisible && canFilterEmployeeCalendar && <div className="calendar-legend" aria-label="Farby zákaziek podľa zamestnanca">
@@ -6298,7 +6429,7 @@ export function App() {
                     ? <span><Clock3 size={14} />Čas treba dohodnúť</span>
                     : (workOrder.starts_at || workOrder.ends_at) && <span><Clock3 size={14} />{workOrder.starts_at?.slice(0, 5) ?? "—"} – {workOrder.ends_at?.slice(0, 5) ?? "—"}</span>}
                   <span><Users size={14} />{assigneeMembers.length
-                    ? assigneeMembers.map(({ assignment, member }) => `${member?.full_name || member?.email || "Bývalý zamestnanec"} · ${assignment.declined_at ? "odmietnutá" : assignment.accepted_at ? "prijatá" : "čaká na prijatie"}`).join(", ")
+                    ? assigneeMembers.map(({ assignment, member }) => `${member?.full_name || member?.email || "Bývalý zamestnanec"} · ${assignment.reassigned_at ? "priradenie ukončené" : assignment.declined_at ? "odmietnutá" : assignment.accepted_at ? "prijatá" : "čaká na prijatie"}`).join(", ")
                     : roster.find((member) => member.user_id === workOrder.assignee_id)?.full_name || roster.find((member) => member.user_id === workOrder.assignee_id)?.email || "Bývalý zamestnanec"}</span>
                 </div>
                 <p className="work-order-description">{workOrder.description}</p>
@@ -6323,7 +6454,19 @@ export function App() {
                     <a className="button button-outline button-small" href={`sms:${workOrder.contact_phone}`}><MessageCircle size={14} /> SMS</a>
                     <a className="button button-outline button-small" href={`https://wa.me/${phoneDigits}`} target="_blank" rel="noreferrer"><MessageCircle size={14} /> WhatsApp</a>
                   </>}
-                  {canManageOrder && <button className="button button-outline button-small" onClick={() => setEditingOrderId((current) => current === workOrder.id ? null : workOrder.id)}><Pencil size={14} /> Upraviť</button>}
+                  {canManageOrder && <button className="button button-outline button-small" onClick={() => {
+                    if (editingOrderId === workOrder.id) {
+                      setEditingOrderId(null);
+                      return;
+                    }
+                    const availableEmployeeIds = new Set(employees.map((employee) => employee.user_id));
+                    const activeAssigneeIds = assignments
+                      .filter((assignment) => !assignment.declined_at && !assignment.reassigned_at
+                        && availableEmployeeIds.has(assignment.user_id))
+                      .map((assignment) => assignment.user_id);
+                    setEditingAssigneeIds(activeAssigneeIds.length ? activeAssigneeIds : [""]);
+                    setEditingOrderId(workOrder.id);
+                  }}><Pencil size={14} /> Upraviť</button>}
                   {canUpdate && workOrder.status !== "DONE" && <button className="button button-outline button-small" onClick={() => setEditingScheduleOrderId((current) => current === workOrder.id ? null : workOrder.id)}><CalendarDays size={14} /> Upraviť termín</button>}
                   {canManageOrder && workOrder.status !== "DONE" && <button className="button button-outline button-small" disabled={busy} onClick={() => void completeWorkOrder(workOrder)}><CheckCircle2 size={14} /> Dokončené</button>}
                   {canManageOrder && <button className="button button-danger button-small" disabled={busy} onClick={() => void deleteWorkOrder(workOrder)}><Trash2 size={14} /> Vymazať</button>}
@@ -6337,6 +6480,20 @@ export function App() {
                     <label className="field"><span>Čas od</span><input type="time" name="starts_at" defaultValue={workOrder.starts_at?.slice(0, 5) ?? ""} /></label>
                     <label className="field"><span>Čas do</span><input type="time" name="ends_at" defaultValue={workOrder.ends_at?.slice(0, 5) ?? ""} /></label>
                   </div>
+                  {canAssignWorkOrders && workOrder.status !== "DONE" && employees.length > 0 && <div className="field">
+                    <span>Priradení pracovníci</span>
+                    <div className="assignee-picker">
+                      {editingAssigneeIds.map((assigneeId, index) => <div className="assignee-picker-row" key={`edit-assignee-${workOrder.id}-${index}`}>
+                        <select name="assignee_ids" value={assigneeId} required onChange={(event) => setEditingAssigneeIds((current) => current.map((id, row) => row === index ? event.target.value : id))}>
+                          <option value="">Vybrať zamestnanca</option>
+                          {employees.filter((employee) => !editingAssigneeIds.includes(employee.user_id) || employee.user_id === assigneeId).map((employee) => <option key={employee.user_id} value={employee.user_id}>{employee.full_name || employee.email}</option>)}
+                        </select>
+                        {editingAssigneeIds.length > 1 && <button type="button" className="button button-outline button-small" aria-label="Odobrať pracovníka" onClick={() => setEditingAssigneeIds((current) => current.filter((_, row) => row !== index))}><X size={14} /></button>}
+                      </div>)}
+                      <button type="button" className="button button-outline button-small" onClick={() => setEditingAssigneeIds((current) => current.length < employees.length ? [...current, ""] : current)} disabled={editingAssigneeIds.length >= employees.length}><Plus size={14} /> Ďalší pracovník</button>
+                    </div>
+                  </div>}
+                  {canAssignWorkOrders && workOrder.status !== "DONE" && employees.length === 0 && <p className="muted">Pracovníkov nemožno zmeniť, pretože firma nemá aktívnych zamestnancov.</p>}
                   <label className="permission-toggle"><input type="checkbox" name="time_to_arrange" defaultChecked={Boolean(workOrder.time_to_arrange)} /> Čas treba dohodnúť</label>
                   <label className="field"><span>Opis</span><textarea name="description" rows={3} defaultValue={workOrder.description} minLength={2} maxLength={4000} required /></label>
                   {error && <p className="form-error" role="alert">{error}</p>}
@@ -6365,11 +6522,7 @@ export function App() {
                     const pending = pendingWorkOrderPhotos[workOrder.id]?.[phase] ?? [];
                     return <section className="work-order-photo-group" key={phase}>
                       <div className="work-order-photo-heading">
-                        <strong>{workOrder.work_type === "MEASUREMENT"
-                          ? "Fotografie zamerania"
-                          : workOrder.work_type === "INSTALLATION"
-                            ? phase === "BEFORE" ? "Pred montážou" : "Fotografie montáže"
-                            : phase === "BEFORE" ? "Pred prácou" : "Po práci"}</strong>
+                        <strong>{phase === "BEFORE" ? "Fotografie pri zákazke · pred prácou" : "Fotografie pri zákazke · po práci"}</strong>
                         <span>{phasePhotos.length}{pending.length ? ` + ${pending.length} čaká na nahratie` : ""} / {MAX_PHOTOS}</span>
                       </div>
                       {phasePhotos.length > 0 && <div className="work-order-photo-grid">{phasePhotos.map((photo) => <a href={photo.url} target="_blank" rel="noreferrer" key={photo.id} aria-label={`Otvoriť fotografiu ${photo.file_name}`}>
@@ -6388,16 +6541,8 @@ export function App() {
                         }))}><X size={15} /></button>
                       </li>)}</ul>}
                       {canUpdate && <div className="work-order-photo-actions">
-                        <label className="button button-outline button-small entry-photo-button"><Plus size={14} />{workOrder.work_type === "MEASUREMENT"
-                          ? "Vložiť fotografiu zamerania"
-                          : workOrder.work_type === "INSTALLATION"
-                            ? "Vložiť fotografiu montáže"
-                            : "Pridať fotografie"}<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || phasePhotos.length + pending.length >= MAX_PHOTOS} onChange={(event) => chooseWorkOrderPhotos(workOrder, phase, event)} /></label>
-                        <label className="button button-outline button-small entry-photo-button"><Camera size={14} />{workOrder.work_type === "MEASUREMENT"
-                          ? "Odfotiť zameranie"
-                          : workOrder.work_type === "INSTALLATION"
-                            ? "Odfotiť montáž"
-                            : "Urobiť fotografiu"}<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={busy || phasePhotos.length + pending.length >= MAX_PHOTOS} onChange={(event) => chooseWorkOrderPhotos(workOrder, phase, event)} /></label>
+                        <label className="button button-outline button-small entry-photo-button"><Plus size={14} /> Pridať fotky k zákazke<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || phasePhotos.length + pending.length >= MAX_PHOTOS} onChange={(event) => chooseWorkOrderPhotos(workOrder, phase, event)} /></label>
+                        <label className="button button-outline button-small entry-photo-button"><Camera size={14} /> Odfotiť pri zákazke<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={busy || phasePhotos.length + pending.length >= MAX_PHOTOS} onChange={(event) => chooseWorkOrderPhotos(workOrder, phase, event)} /></label>
                       </div>}
                     </section>;
                   })}
@@ -6443,12 +6588,17 @@ export function App() {
           && (measurementCustomerContactLookup?.orderId !== order.id || measurementCustomerContactLookup.loading));
         const includeCustomerEmail = measurementTypeForForm?.include_email !== false || Boolean(editingMeasurement?.customer_email);
         const includeCustomerPhone = measurementTypeForForm?.include_phone !== false || Boolean(editingMeasurement?.customer_phone);
+        const activePhotoMeasurementId = measurementSavedRecordId ?? editingMeasurement?.id ?? null;
+        const activeMeasurementPhotos = activePhotoMeasurementId
+          ? measurementPhotos.filter((photo) => photo.measurement_id === activePhotoMeasurementId)
+          : [];
         const closeMeasurementModal = () => {
           setSelectedMeasurementOrderId(null);
           setSelectedMeasurementCustomerId(null);
           setMeasurementCreatesCustomer(false);
           setMeasurementCreatedCustomer(null);
           setMeasurementSavedRecordId(null);
+          setPendingMeasurementPhotos([]);
         };
         return <div className="modal-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget && !busy) closeMeasurementModal();
@@ -6477,6 +6627,13 @@ export function App() {
                 : workOrderMeasurements.length === 0
                   ? <p className="muted">{order ? "K tejto zákazke ešte nie je uložené žiadne zameranie." : "K tomuto zákazníkovi ešte nie je uložené žiadne zameranie."}</p>
                   : <div className="measurement-record-list">{workOrderMeasurements.map((measurement) => <article className="measurement-record" key={measurement.id}>
+                    {measurementPhotos.some((photo) => photo.measurement_id === measurement.id) && <div>
+                      <strong className="measurement-photo-label">Fotografie zamerania · {measurementPhotos.filter((photo) => photo.measurement_id === measurement.id).length}</strong>
+                      <div className="work-order-photo-grid measurement-photo-grid">{measurementPhotos.filter((photo) => photo.measurement_id === measurement.id).map((photo) => <a href={photo.url} target="_blank" rel="noreferrer" key={photo.id}>
+                        <img src={photo.url} alt={`Zameranie: ${photo.file_name}`} loading="lazy" />
+                        <span>{photo.file_name}</span>
+                      </a>)}</div>
+                    </div>}
                     <div className="measurement-record-heading"><strong>{measurement.custom_fields?.type_name && <span className="measurement-record-type">{measurement.custom_fields.type_name} · </span>}{measurement.custom_fields?.configured
                       ? (measurement.custom_fields?.fields ?? measurementFields).filter((field) => field.scope === "measurement" && measurement.custom_fields?.values?.[field.id] !== undefined)
                         .map((field) => `${field.label}: ${measurementFieldValueLabel(field, measurement.custom_fields?.values?.[field.id])}`).join(" · ") || "Záznam zo zamerania"
@@ -6490,6 +6647,7 @@ export function App() {
                       {order?.status !== "DONE" && <button type="button" className="button button-outline button-small" disabled={busy} onClick={() => {
                         setEditingMeasurement(measurement);
                         setMeasurementSavedRecordId(null);
+                        setPendingMeasurementPhotos([]);
                         setMeasurementWindowIndexes(measurement.windows.map((_, index) => index));
                         setMeasurementSpaceModes(Object.fromEntries(measurement.windows.map((space, index) => [index, space.size_mode ?? "dimensions"])));
                         setError("");
@@ -6576,6 +6734,17 @@ export function App() {
                   </div>)}
                 </div>
               </fieldset>
+              {order?.status !== "DONE" && <section className="measurement-photo-section">
+                <div className="section-title-row"><div><h3>Fotografie zamerania</h3><p>Fotografie sa uložia priamo k tomuto záznamu · najviac {MAX_PHOTOS}.</p></div><span className="count-pill">{activeMeasurementPhotos.length + pendingMeasurementPhotos.length} / {MAX_PHOTOS}</span></div>
+                {pendingMeasurementPhotos.length > 0 && <ul className="pending-photo-list">{pendingMeasurementPhotos.map((file, index) => <li key={`${file.name}-${file.size}-${index}`}>
+                  <span><Camera size={14} />{file.name}</span>
+                  <button type="button" aria-label={`Odobrať ${file.name} zo zamerania`} onClick={() => setPendingMeasurementPhotos((current) => current.filter((_, fileIndex) => fileIndex !== index))}><X size={15} /></button>
+                </li>)}</ul>}
+                <div className="work-order-photo-actions">
+                  <label className="button button-outline button-small entry-photo-button"><Plus size={14} /> Pridať fotky do zamerania<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || activeMeasurementPhotos.length + pendingMeasurementPhotos.length >= MAX_PHOTOS} onChange={chooseMeasurementPhotos} /></label>
+                  <label className="button button-outline button-small entry-photo-button"><Camera size={14} /> Odfotiť zameranie<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={busy || activeMeasurementPhotos.length + pendingMeasurementPhotos.length >= MAX_PHOTOS} onChange={chooseMeasurementPhotos} /></label>
+                </div>
+              </section>}
               {(includeCustomerEmail || includeCustomerPhone) && <div className="form-grid">
                 {includeCustomerEmail && <label className="field"><span>Email zákazníka <small>voliteľný</small></span><input type="email" name="customer_email" maxLength={254} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={measurementDraft?.values.customer_email ?? (editingMeasurement ? editingMeasurement.customer_email ?? "" : customerContacts.emails[0] ?? "")} placeholder="zakaznik@email.sk" /></label>}
                 {includeCustomerPhone && <label className="field"><span>Telefón <small>voliteľný</small></span><input type="tel" name="customer_phone" maxLength={40} disabled={busy || Boolean(measurementSavedRecordId)} defaultValue={measurementDraft?.values.customer_phone ?? (editingMeasurement ? editingMeasurement.customer_phone ?? "" : customerContacts.phones[0] ?? order?.contact_phone ?? "")} placeholder="+421 900 000 000" /></label>}

@@ -197,6 +197,17 @@ export type WorkOrderPhoto = {
   created_at: string;
 };
 
+export type WorkOrderMeasurementPhoto = {
+  id: string;
+  company_id: string;
+  measurement_id: string;
+  storage_path: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+};
+
 export type WorkOrderMeasurementWindow = {
   room: string;
   width: string;
