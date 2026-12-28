@@ -1770,7 +1770,7 @@ export function App() {
 
   useEffect(() => {
     const query = workOrderCustomerSearch.trim();
-    if (!client || !activeCompanyId || !canLookupWorkOrderCustomers || query.length < 2) {
+    if (!client || !activeCompanyId || !canLookupWorkOrderCustomers || workOrderSelectedCustomerId || query.length < 2) {
       setWorkOrderCustomerMatches([]);
       return;
     }
@@ -1795,7 +1795,7 @@ export function App() {
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [activeCompanyId, canLookupWorkOrderCustomers, client, workOrderCustomerSearch]);
+  }, [activeCompanyId, canLookupWorkOrderCustomers, client, workOrderCustomerSearch, workOrderSelectedCustomerId]);
 
   useEffect(() => {
     void refreshTeamAnnouncements().catch((reason: unknown) => setError(errorText(reason)));
@@ -2596,6 +2596,7 @@ export function App() {
       setSelectedAssigneeIds([""]);
       setWorkOrderCustomerSearch("");
       setWorkOrderSelectedCustomerId("");
+      setWorkOrderCustomerMatches([]);
       setShowWorkOrderForm(false);
       setNotice(isManager
         ? customerName
@@ -5781,8 +5782,9 @@ export function App() {
           : "Bez času";
     const mobileAgendaDates = new Set([
       today,
-      ...calendarOrders.filter(({ order }) => order.due_date >= today).map(({ order }) => order.due_date),
-      ...calendarCells.filter((day): day is string => Boolean(day && day >= today)),
+      ...calendarOrders
+        .map(({ order }) => order.due_date)
+        .filter((dueDate) => dueDate >= today),
     ]);
     const calendarDaysWithEvents = [...mobileAgendaDates].sort().flatMap((day) => {
       if (day < today) return [];
@@ -5832,6 +5834,7 @@ export function App() {
             {!isMeasurementsPage && <button className="button button-primary" onClick={() => {
               setWorkOrderCustomerSearch("");
               setWorkOrderSelectedCustomerId("");
+              setWorkOrderCustomerMatches([]);
               setShowWorkOrderForm(true);
             }}><Plus size={16} /> Nová zákazka</button>}
           </div>
@@ -5936,7 +5939,7 @@ export function App() {
                       placeholder="Vyhľadajte zákazníka alebo zadajte nové meno"
                       aria-controls="work-order-customer-options"
                     /></label>
-                  {workOrderCustomerSearch.trim() && <div className="customer-lookup-options" id="work-order-customer-options" role="listbox" aria-label="Nájdení zákazníci">
+                  {workOrderCustomerSearch.trim() && !workOrderSelectedCustomerId && <div className="customer-lookup-options" id="work-order-customer-options" role="listbox" aria-label="Nájdení zákazníci">
                     {workOrderCustomerMatches.map((customer) => <button
                       type="button"
                       role="option"
@@ -5945,6 +5948,7 @@ export function App() {
                       onClick={() => {
                         setWorkOrderSelectedCustomerId(customer.id);
                         setWorkOrderCustomerSearch(customer.full_name);
+                        setWorkOrderCustomerMatches([]);
                       }}
                     ><strong>{customer.full_name}</strong><small>{customer.location}</small></button>)}
                     {workOrderCustomerMatches.length === 0 && <p className="muted">Nový zákazník sa uloží do zoznamu spolu so zákazkou.</p>}
@@ -6361,7 +6365,11 @@ export function App() {
                     const pending = pendingWorkOrderPhotos[workOrder.id]?.[phase] ?? [];
                     return <section className="work-order-photo-group" key={phase}>
                       <div className="work-order-photo-heading">
-                        <strong>{phase === "BEFORE" ? "Pred prácou" : "Po práci"}</strong>
+                        <strong>{workOrder.work_type === "MEASUREMENT"
+                          ? "Fotografie zamerania"
+                          : workOrder.work_type === "INSTALLATION"
+                            ? phase === "BEFORE" ? "Pred montážou" : "Fotografie montáže"
+                            : phase === "BEFORE" ? "Pred prácou" : "Po práci"}</strong>
                         <span>{phasePhotos.length}{pending.length ? ` + ${pending.length} čaká na nahratie` : ""} / {MAX_PHOTOS}</span>
                       </div>
                       {phasePhotos.length > 0 && <div className="work-order-photo-grid">{phasePhotos.map((photo) => <a href={photo.url} target="_blank" rel="noreferrer" key={photo.id} aria-label={`Otvoriť fotografiu ${photo.file_name}`}>
@@ -6379,7 +6387,18 @@ export function App() {
                           },
                         }))}><X size={15} /></button>
                       </li>)}</ul>}
-                      {canUpdate && <label className="button button-outline button-small entry-photo-button"><Plus size={14} /> Pridať fotografie<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || phasePhotos.length + pending.length >= MAX_PHOTOS} onChange={(event) => chooseWorkOrderPhotos(workOrder, phase, event)} /></label>}
+                      {canUpdate && <div className="work-order-photo-actions">
+                        <label className="button button-outline button-small entry-photo-button"><Plus size={14} />{workOrder.work_type === "MEASUREMENT"
+                          ? "Vložiť fotografiu zamerania"
+                          : workOrder.work_type === "INSTALLATION"
+                            ? "Vložiť fotografiu montáže"
+                            : "Pridať fotografie"}<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || phasePhotos.length + pending.length >= MAX_PHOTOS} onChange={(event) => chooseWorkOrderPhotos(workOrder, phase, event)} /></label>
+                        <label className="button button-outline button-small entry-photo-button"><Camera size={14} />{workOrder.work_type === "MEASUREMENT"
+                          ? "Odfotiť zameranie"
+                          : workOrder.work_type === "INSTALLATION"
+                            ? "Odfotiť montáž"
+                            : "Urobiť fotografiu"}<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={busy || phasePhotos.length + pending.length >= MAX_PHOTOS} onChange={(event) => chooseWorkOrderPhotos(workOrder, phase, event)} /></label>
+                      </div>}
                     </section>;
                   })}
                 </div>
